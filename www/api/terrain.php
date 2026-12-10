@@ -23,8 +23,8 @@ $url=$config['wcs']??'https://mapy.geoportal.gov.pl/wss/service/PZGIK/NMT/GRID1/
 $coverage=$config['coverage']??'DTM_PL-KRON86-NH_TIFF';
 $source='WCS:'.$url.(str_contains($url,'?')?'&':'?').'VERSION=1.0.0&COVERAGE='.rawurlencode($coverage);
 $tmp=$file.'.tmp.tif';
-$args=['gdalwarp','-oo','CACHE='.$dir,'-overwrite','-t_srs','EPSG:3857','-te',(string)$left,(string)$bottom,(string)$right,(string)$top,'-ts','256','256','-ot','Float32','-dstnodata','-9999','-r','bilinear',$source,$tmp];
-exec('timeout 60s '.implode(' ',array_map('escapeshellarg',$args)).' 2>&1',$out,$rc);
+$args=['gdalwarp','--config','GDAL_HTTP_TIMEOUT','60','--config','GDAL_HTTP_CONNECTTIMEOUT','10','-oo','CACHE='.$dir,'-overwrite','-t_srs','EPSG:3857','-te',(string)$left,(string)$bottom,(string)$right,(string)$top,'-ts','256','256','-ot','Float32','-dstnodata','-9999','-r','bilinear',$source,$tmp];
+exec('timeout 75s '.implode(' ',array_map('escapeshellarg',$args)).' 2>&1',$out,$rc);
 if($rc!==0||!is_file($tmp)){@unlink($tmp);error_log('Railway NMT: '.implode(' ',$out));fail(502,'GUGiK WCS download failed');}
 rename($tmp,$file);
 }
