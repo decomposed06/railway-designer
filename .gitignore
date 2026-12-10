@@ -1,0 +1,8 @@
+/config/config.local.php
+/data/*
+!/data/.gitkeep
+/cache/*
+!/cache/.gitkeep
+.env
+/vendor/
+/node_modules/
