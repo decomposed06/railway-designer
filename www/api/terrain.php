@@ -19,8 +19,8 @@ if(!is_file($file)){
 // WCS endpoint and coverage can be overridden in local configuration.
 $configFile=dirname(__DIR__,2).'/config/terrain.local.php';
 $config=is_file($configFile)?require $configFile:[];
-$url=$config['wcs']??'https://mapy.geoportal.gov.pl/wss/service/PZGIK/NMT/GRID1/WCS/DigitalTerrainModel';
-$coverage=$config['coverage']??'DTM_PL-KRON86-NH';
+$url=$config['wcs']??'https://mapy.geoportal.gov.pl/wss/service/PZGIK/NMT/GRID1/WCS/DigitalTerrainModelFormatTIFF';
+$coverage=$config['coverage']??'DTM_PL-KRON86-NH_TIFF';
 $xml='<WCS_GDAL><ServiceURL>'.htmlspecialchars($url,ENT_XML1).'</ServiceURL><CoverageName>'.htmlspecialchars($coverage,ENT_XML1).'</CoverageName><Version>1.0.0</Version></WCS_GDAL>';
 $tmp=$file.'.tmp.tif';$descriptor=$file.'.wcs.xml';file_put_contents($descriptor,$xml);
 $args=['gdalwarp','-overwrite','-t_srs','EPSG:3857','-te',(string)$left,(string)$bottom,(string)$right,(string)$top,'-ts','256','256','-ot','Float32','-dstnodata','-9999','-r','bilinear',$descriptor,$tmp];
