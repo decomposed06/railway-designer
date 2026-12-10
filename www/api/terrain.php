@@ -7,10 +7,11 @@ $y=filter_input(INPUT_GET,'y',FILTER_VALIDATE_INT);
 if($x===false||$x===null||$y===false||$y===null||$x<0||$x>65535||$y<0||$y>65535)fail(400,'Invalid tile');
 $key="railway:nmt:v1:16:$x:$y";
 $m=new Memcached();$m->addServer('127.0.0.1',11211);
-$hit=$m->get($key);if(is_string($hit)){echo $hit;exit;}
+$hit=$m->get($key);if(is_string($hit)){header('Cache-Control: public, max-age=604800');header('X-NMT-Cache: memory');echo $hit;exit;}
 $dir=dirname(__DIR__,2).'/cache/nmt';
 if(!is_writable($dir))fail(503,'Cache directory unavailable');
 $file="$dir/16-$x-$y.tif";
+if(isset($_GET['cached'])&&!is_file($file)){http_response_code(404);header('Cache-Control: no-store');echo '{"error":"Cache miss"}';exit;}
 $lock=fopen($file.'.lock','c');if(!$lock||!flock($lock,LOCK_EX))fail(503,'Cache lock unavailable');
 $size=40075016.68557849/65536;$half=20037508.342789244;
 $left=$x*$size-$half;$top=$half-$y*$size;
@@ -34,4 +35,4 @@ if($rc!==0||!is_file($raw))fail(502,'GDAL conversion failed');
 $data=file_get_contents($raw);@unlink($raw);@unlink(preg_replace('/\\.bin$/','.hdr',$raw));@unlink($raw.'.aux.xml');
 if(strlen($data)!==262144)fail(502,'Invalid tile size');
 $json=json_encode(['x'=>$x,'y'=>$y,'zoom'=>16,'size'=>256,'encoding'=>'float32-le-base64','nodata'=>-9999,'data'=>base64_encode($data)]);
-$m->set($key,$json,604800);flock($lock,LOCK_UN);fclose($lock);echo $json;
+header('Cache-Control: public, max-age=604800');$m->set($key,$json,604800);flock($lock,LOCK_UN);fclose($lock);echo $json;
