@@ -1,6 +1,6 @@
 <?php
 require __DIR__.'/auth-session.php';
-$site=getenv('DESIGNER_AUTH_SITE');
+$site=getenv('DESIGNER_AUTH_SITE') ?: '24';
 if(!$site||!ctype_digit($site)||in_array($site,['0','1','2','23'],true)){http_response_code(503);exit('Ustaw DESIGNER_AUTH_SITE na osobny numer serwisu w centralnym auth Phototrans.');}
 $ref='/simulation/?login_state='.bin2hex(random_bytes(24));
 $_SESSION['login_ref']=$ref;$_SESSION['login_until']=time()+600;
