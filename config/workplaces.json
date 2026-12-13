@@ -1,0 +1,81 @@
+{
+  "types": {
+    "hospital": {
+      "sqm": 65,
+      "default": 100,
+      "shifts": [
+        "06:00",
+        "14:00",
+        "22:00"
+      ]
+    },
+    "clinic": {
+      "sqm": 35,
+      "default": 8,
+      "shifts": [
+        "08:00"
+      ]
+    },
+    "school": {
+      "sqm": 65,
+      "default": 30,
+      "shifts": [
+        "08:00"
+      ]
+    },
+    "kindergarten": {
+      "sqm": 40,
+      "default": 12,
+      "shifts": [
+        "07:00"
+      ]
+    },
+    "education": {
+      "sqm": 45,
+      "default": 30,
+      "shifts": [
+        "08:00"
+      ]
+    },
+    "shop": {
+      "sqm": 50,
+      "default": 3,
+      "shifts": [
+        "07:00",
+        "14:00"
+      ]
+    },
+    "office": {
+      "sqm": 20,
+      "default": 8,
+      "shifts": [
+        "08:00"
+      ]
+    },
+    "industrial": {
+      "sqm": 75,
+      "default": 20,
+      "shifts": [
+        "06:00",
+        "14:00",
+        "22:00"
+      ]
+    },
+    "warehouse": {
+      "sqm": 200,
+      "default": 10,
+      "shifts": [
+        "06:00",
+        "14:00"
+      ]
+    },
+    "other": {
+      "sqm": 50,
+      "default": 5,
+      "shifts": [
+        "08:00"
+      ]
+    }
+  },
+  "overrides": {}
+}
