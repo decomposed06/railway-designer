@@ -45,18 +45,24 @@ let activeEditor=null;
 function editRoute(line){
  if(!roadGraph){status.textContent='Najpierw wygeneruj podróże';return}
  if(activeEditor)activeEditor();
- const group=L.layerGroup().addTo(map),controls=document.createElement('div');controls.style.cssText='padding:8px;border:1px solid #888';network.prepend(controls);
- const msg=document.createElement('p');msg.textContent='Przeciągaj punkty. Kliknij trasę, aby wstawić punkt pośredni; kliknij mapę, aby dodać punkt przed końcem. Prawy przycisk na punkcie pośrednim usuwa go.';controls.append(msg);
- const button=t=>{const b=document.createElement('button');b.textContent=t;controls.append(b);return b},save=button('Zapisz trasę'),cancel=button('Anuluj');
- let points=(line.waypoints||[line.path[0],line.path.at(-1)]).map(p=>p.slice()),preview=null,markers=[];
- function close(){map.off('click',add);group.remove();controls.remove();activeEditor=null}
+ const pane=map.getPane('routeEditor')||map.createPane('routeEditor');pane.style.zIndex='1000';pane.style.pointerEvents='auto';
+ const markerPane=map.getPane('routeEditorMarkers')||map.createPane('routeEditorMarkers');markerPane.style.zIndex='1010';markerPane.style.pointerEvents='auto';
+ const renderer=L.svg({pane:'routeEditor'}),group=L.layerGroup().addTo(map),controls=document.createElement('div');controls.style.cssText='padding:8px;border:1px solid #888';network.prepend(controls);
+ const msg=document.createElement('p'),pointList=document.createElement('div');controls.append(msg,pointList);
+ const button=t=>{const b=document.createElement('button');b.type='button';b.textContent=t;controls.append(b);return b},save=button('Zapisz trasę'),cancel=button('Anuluj');
+ let points=(line.waypoints||[line.path[0],line.path.at(-1)]).map(p=>p.slice()),preview=null;
+ const hidden=[netPane,labelPane].map(p=>[p,p.style.display]);hidden.forEach(([p])=>p.style.display='none');
+ function close(){map.off('click',add);group.remove();renderer.remove();controls.remove();hidden.forEach(([p,d])=>p.style.display=d);activeEditor=null}
  activeEditor=close;cancel.onclick=close;
- function rebuild(){group.clearLayers();markers=[];let path=[],km=0,segments=[];for(let i=1;i<points.length;i++){const r=roadGraph.route(points[i-1],points[i]);if(!r){preview=null;break}segments.push(r);path.push(...(path.length?r.path.slice(1):r.path));km+=r.km}preview=segments.length===points.length-1?{path,km}:null;save.disabled=!preview;msg.textContent=preview?'Podgląd: '+km.toFixed(2)+' km. Przeciągaj punkty, klikaj trasę lub mapę; prawy klik usuwa punkt pośredni.':'Brak połączenia drogowego między punktami. Przesuń punkt.';
- segments.forEach((r,i)=>{const p=L.polyline(r.path,{color:line.color,weight:9,opacity:.9,bubblingMouseEvents:false}).addTo(group);p.on('click',e=>{points.splice(i+1,0,[e.latlng.lat,e.latlng.lng]);rebuild()})});
- points.forEach((p,i)=>{const m=L.marker(p,{draggable:true,bubblingMouseEvents:false,icon:L.divIcon({className:'route-edit-point',html:'<span style="display:block;background:white;color:black;border:2px solid #333;border-radius:50%;width:24px;height:24px;text-align:center;line-height:20px;font-weight:bold">'+(i+1)+'</span>',iconSize:[24,24],iconAnchor:[12,12]})}).addTo(group);markers.push(m);m.on('dragend',()=>{const p=m.getLatLng();points[i]=[p.lat,p.lng];rebuild()});m.on('contextmenu',e=>{if(i>0&&i<points.length-1){L.DomEvent.stop(e.originalEvent);points.splice(i,1);rebuild()}})});
+ function remove(i){if(i>0&&i<points.length-1){points.splice(i,1);rebuild()}}
+ function rebuild(){group.clearLayers();pointList.replaceChildren();let path=[],km=0,segments=[],error='';for(let i=1;i<points.length;i++){try{const r=roadGraph.route(points[i-1],points[i]);if(!r||!r.path?.length)throw Error('brak połączenia');segments.push({r,i});for(const p of (path.length?r.path.slice(1):r.path))path.push(p);km+=r.km}catch(e){error+=' '+i+'–'+(i+1)+': '+e.message;}}
+ preview=segments.length===points.length-1&&path.length>1?{path,km}:null;save.disabled=!preview;msg.textContent=preview?'Podgląd: '+km.toFixed(2)+' km. Przeciągaj punkty lub kliknij trasę, aby wstawić punkt.':'Nie można zapisać. Odcinki:'+error;
+ segments.forEach(({r,i})=>{const p=L.polyline(r.path,{pane:'routeEditor',renderer,color:line.color,weight:10,opacity:.9,bubblingMouseEvents:false}).addTo(group);p.on('click',e=>{points.splice(i,0,[e.latlng.lat,e.latlng.lng]);rebuild()})});
+ points.forEach((p,i)=>{const row=document.createElement('div');row.textContent=(i+1)+'. '+(i===0?'Początek':i===points.length-1?'Koniec':p.map(x=>x.toFixed(5)).join(', '))+' ';if(i>0&&i<points.length-1){const del=document.createElement('button');del.type='button';del.textContent='Usuń';del.onclick=()=>remove(i);row.append(del)}pointList.append(row);
+ const m=L.marker(p,{pane:'routeEditorMarkers',draggable:true,interactive:true,bubblingMouseEvents:false,icon:L.divIcon({className:'route-edit-point',html:'<span style="display:block;cursor:grab;background:white;color:black;border:2px solid #333;border-radius:50%;width:28px;height:28px;text-align:center;line-height:24px;font-weight:bold">'+(i+1)+'</span>',iconSize:[28,28],iconAnchor:[14,14]})}).addTo(group);m.on('dragend',()=>{const p=m.getLatLng();points[i]=[p.lat,p.lng];rebuild()});m.on('contextmenu',e=>{L.DomEvent.stop(e.originalEvent);remove(i)});});
  }
  function add(e){points.splice(points.length-1,0,[e.latlng.lat,e.latlng.lng]);rebuild()}
- map.on('click',add);save.onclick=()=>{if(!preview)return;Object.assign(line,preview,{waypoints:points.map(p=>p.slice()),demand:null});delete line.peak;delete line.hourly;delete line.buses;close();saveNet();renderNet();status.textContent='Zapisano trasę. Użyj Oblicz częstotliwości, aby przeliczyć obciążenia.'};rebuild();
+ map.on('click',add);save.onclick=()=>{if(!preview)return;const updated={...line,...preview,waypoints:points.map(p=>p.slice()),demand:null};delete updated.peak;delete updated.hourly;delete updated.buses;try{localStorage.setItem('designer-bus-network-v1',JSON.stringify(lines.map(l=>l===line?updated:l)));Object.assign(line,updated);delete line.peak;delete line.hourly;delete line.buses;close();renderNet();status.textContent='Zapisano trasę. Przelicz częstotliwości.'}catch(e){msg.textContent='Błąd zapisu: '+e.message}};rebuild();
 }
 const minKm=make('input');minKm.type='number';minKm.min=1;minKm.value=8;make('span',' Min. km');
 const preferredKm=make('input');preferredKm.type='number';preferredKm.min=1;preferredKm.value=15;make('span',' Preferowane km');
