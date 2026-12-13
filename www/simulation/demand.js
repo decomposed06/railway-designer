@@ -123,7 +123,7 @@ optimize.onclick=async()=>{if(!lines.length||!flows.length){status.textContent='
  }catch(e){status.textContent='Optymalizacja: '+e.message;console.error(e)}finally{optimize.disabled=generate.disabled=false;undoOptimize.disabled=!optimizationBackup}};
 
 const mergeLabel=make('span',' Minimalny wspólny przebieg: 70% '),mergeShare=make('input');mergeShare.type='range';mergeShare.min=20;mergeShare.max=100;mergeShare.step=5;mergeShare.value=70;mergeShare.oninput=()=>{mergeLabel.textContent=' Minimalny wspólny przebieg: '+mergeShare.value+'% '};
-const mergeButton=make('button','Scal podobne linie');
+const mergeButton=make('button','Scal podobne linie');const joinButton=make('button','Połącz krótkie linie i fragmenty sieci');
 mergeButton.onclick=async()=>{
  if(!lines.length||!flows.length||activeEditor||optimize.disabled||generate.disabled){status.textContent='Wczytaj sieć i podróże oraz zakończ inne operacje';return}
  mergeButton.disabled=optimize.disabled=generate.disabled=undoOptimize.disabled=true;
@@ -155,6 +155,45 @@ mergeButton.onclick=async()=>{
  if(merged){optimizationBackup=original;lines=next;saveNet();renderNet()}
  const missed=frequencyPlan(next);status.textContent='Scalanie: '+original.length+' → '+next.length+' linii; połączono '+merged+' par; dodatkowe podróże bez połączenia: '+Math.max(0,missed-baseline)+' (limit '+(limit-baseline)+'); '+frequencyPlan.summary;
  }catch(e){status.textContent='Scalanie: '+e.message;console.error(e)}finally{mergeButton.disabled=optimize.disabled=generate.disabled=false;undoOptimize.disabled=!optimizationBackup}
+};
+
+joinButton.onclick=async()=>{
+ if(!lines.length||!flows.length||activeEditor||generate.disabled||optimize.disabled)return;
+ const original=lines,pause=()=>new Promise(r=>setTimeout(r,0)),clone=l=>JSON.parse(JSON.stringify(l)),point=p=>p.map(x=>Number(x).toFixed(7)).join(','),maxLength=Number(maxKm.value)||40
+ joinButton.disabled=generate.disabled=optimize.disabled=mergeButton.disabled=true;
+ try{
+ if(!busGraph){const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);busGraph=demandRoadGraph((await response.json()).features,true)}
+ let next=original.map(clone),joined=0,bridges=0;
+ const baseline=frequencyPlan(next),total=flows.filter(f=>key(f.a)!==key(f.b)).reduce((n,f)=>n+f.n,0)*Number(modeShare.value)/100,lossLimit=baseline+Math.floor(Math.max(0,total-baseline)*Number(tolerance.value)/100);
+ const rejected=new Set();
+ while(true){
+ let best=null;
+ for(let i=0;i<next.length;i++)for(let j=i+1;j<next.length;j++){
+ const a=next[i],b=next[j];if(a.tier!=='peripheral'||b.tier!=='peripheral'||a.km+b.km>maxLength)continue;
+ for(const A of [a.path,[...a.path].reverse()])for(const B of [b.path,[...b.path].reverse()]){
+ const d=dist(A.at(-1),B[0]),id=JSON.stringify([a.name,b.name,point(A[0]),point(B[0]),a.km,b.km]);if(d>2||rejected.has(id))continue;
+ const score=d+.02*(a.km+b.km);if(!best||score<best.score)best={i,j,A,B,id,score};
+ }}
+ if(!best)break;
+ const {i,j,A,B,id}=best,a=next[i],b=next[j];let path;
+ if(point(A.at(-1))===point(B[0]))path=A.concat(B.slice(1));else{const link=busGraph.route(A.at(-1),B[0]);if(!link||link.km>3||point(link.path[0])!==point(A.at(-1))||point(link.path.at(-1))!==point(B[0])){rejected.add(id);continue}path=A.concat(link.path.slice(1),B.slice(1))}
+ const km=path.slice(1).reduce((n,p,k)=>n+dist(path[k],p),0);
+ if(km>maxLength||new Set(path.map(point)).size!==path.length){rejected.add(id);continue}
+ const combined={...a,path,km,interval:Math.min(a.interval,b.interval)};delete combined.waypoints;
+ const trial=next.filter((_,k)=>k!==i&&k!==j).map(clone);trial.push(combined);
+ if(!preservesComponents(networkComponents(next),networkComponents(trial),new Map([[b.name,a.name]]))||frequencyPlan(trial)>lossLimit){rejected.add(id);continue}
+ next=trial;joined++;status.textContent='Połączono odcinki: '+joined;await pause();
+ }
+ // Connect disconnected components using shortest feasible road links between route endpoints.
+ while(true){
+ const components=networkComponents(next),groups=new Set(components.values());if(groups.size<=1)break;
+ const options=[];for(let i=0;i<next.length;i++)for(let j=i+1;j<next.length;j++){const a=next[i],b=next[j];if(components.get(a.name)===components.get(b.name))continue;for(const p of [a.path[0],a.path.at(-1)])for(const q of [b.path[0],b.path.at(-1)])options.push({p,q,d:dist(p,q)})}
+ options.sort((a,b)=>a.d-b.d);let added=false;
+ for(const o of options.slice(0,100)){if(o.d>maxLength)break;const l=busGraph.route(o.p,o.q);if(!l||l.km>maxLength||l.km<=0)continue;let name='P'+(bridges+1);while(next.some(x=>x.name===name))name+='P';const trial=next.concat({...l,name,color:colors[next.length%colors.length],tier:'peripheral',interval:60});if(new Set(networkComponents(trial).values()).size>=groups.size)continue;next=trial;bridges++;added=true;break}
+ if(!added)break;status.textContent='Łączenie fragmentów: '+bridges;await pause();
+ }
+ const missed=frequencyPlan(next);if(missed>lossLimit)throw Error('Zbyt duża utrata podróży');if(lines!==original)throw Error('Sieć zmieniono podczas operacji');optimizationBackup=original;lines=next;saveNet();renderNet();status.textContent='Połączono odcinki: '+joined+'; nowe łączniki: '+bridges+'; części sieci: '+new Set(networkComponents(next).values()).size+'; '+frequencyPlan.summary;
+ }catch(e){status.textContent='Łączenie: '+e.message;console.error(e)}finally{joinButton.disabled=generate.disabled=optimize.disabled=mergeButton.disabled=false;undoOptimize.disabled=!optimizationBackup}
 };
 generate.onclick=async()=>{if(!flows.length){status.textContent='Najpierw wygeneruj podróże';alert(status.textContent);return}if(!busGraph){generate.disabled=true;status.textContent='Wczytywanie dróg…';try{const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);const osm=await response.json();networkFeatures=osm.features;busGraph=demandRoadGraph(osm.features,true)}catch(e){status.textContent='Błąd wczytywania dróg: '+e.message;alert(status.textContent);return}finally{generate.disabled=false}}const lo=Number(minKm.value),mid=Number(preferredKm.value),hi=Number(maxKm.value);if(!(lo>0&&lo<=mid&&mid<=hi)){status.textContent='Sprawdź zakres długości';return}if(lines.length&&!confirm('Zastąpić aktualny projekt?'))return;
 generate.disabled=true;const pause=()=>new Promise(r=>setTimeout(r,0));try{status.textContent='Przygotowanie generatora…';await pause();
