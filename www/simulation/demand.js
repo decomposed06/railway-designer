@@ -1,0 +1,27 @@
+// Synthetic daily demand, generated locally from effective model APIs.
+(async()=>{
+const panel=document.createElement('section');panel.innerHTML='<h2>Symulacja podróży</h2><p>Model syntetyczny – dzień roboczy</p>';
+document.querySelector('aside').append(panel);
+const fields={work:['Pracujący (% populacji)',45],school:['Uczniowie (% populacji)',15],kindergarten:['Przedszkolaki (%)',4],shop:['Zakupy (% populacji dziennie)',30],clinic:['Przychodnia (%)',2],hospital:['Szpital (%)',0.5],distance:['Preferowany zasięg (km)',5]};
+const inputs={};for(const [k,[label,value]] of Object.entries(fields)){const l=document.createElement('label'),i=document.createElement('input');i.type='number';i.min=0;i.max=k==='distance'?100:100;i.step=.1;i.value=value;i.style.width='65px';l.append(label+' ',i);panel.append(l);inputs[k]=i;}
+try{const saved=JSON.parse(localStorage.getItem('designer-demand-v1')||'{}');for(const k in inputs)if(saved[k]!=null)inputs[k].value=saved[k]}catch{}
+const run=document.createElement('button');run.textContent='Generuj podróże';panel.append(run);
+const hour=document.createElement('input');hour.type='range';hour.min=0;hour.max=23;hour.value=7;hour.style.width='100%';const info=document.createElement('p');panel.append(hour,info);
+const filter=document.createElement('select');for(const [k,t] of Object.entries({all:'Wszystkie cele',work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Sklep',clinic:'Przychodnia',hospital:'Szpital'})){const o=document.createElement('option');o.value=k;o.textContent=t;filter.append(o)}panel.append(filter);
+const canvas=L.canvas({padding:.3}),layer=L.layerGroup().addTo(map);let flows=[];
+function draw(){layer.clearLayers();const selected=flows.filter(f=>f.hour===Number(hour.value)&&(filter.value==='all'||filter.value===f.kind));let sum=0;for(const f of selected){sum+=f.n;L.polyline([f.a,f.b],{renderer:canvas,color:({work:'#2563eb',school:'#9333ea',kindergarten:'#a855f7',shop:'#d97706',clinic:'#dc2626',hospital:'#be123c'})[f.kind],weight:Math.min(9,1+Math.sqrt(f.n)/3),opacity:.35,interactive:false}).addTo(layer)}info.textContent=String(hour.value).padStart(2,'0')+':00 – '+sum.toLocaleString('pl-PL')+' podróży; cała doba: '+flows.reduce((s,f)=>s+f.n,0).toLocaleString('pl-PL');}
+hour.oninput=filter.onchange=draw;
+const center=f=>{const g=f.geometry;if(g.type==='Point')return [g.coordinates[1],g.coordinates[0]];const ring=g.type==='Polygon'?g.coordinates[0]:g.type==='MultiPolygon'?g.coordinates[0][0]:null;if(!ring)return null;let x=0,y=0;for(const p of ring){x+=p[0];y+=p[1]}return [y/ring.length,x/ring.length]};
+const cell=p=>[Math.floor(p[0]*100),Math.floor(p[1]*100)];const key=p=>cell(p).join(',');
+const dist=(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70);
+run.onclick=async()=>{run.disabled=true;info.textContent='Generowanie…';try{
+const cfg=Object.fromEntries(Object.entries(inputs).map(([k,i])=>[k,Number(i.value)]));if(Object.values(inputs).some(i=>!i.checkValidity()||i.value==='')||cfg.distance<=0||cfg.work+cfg.school+cfg.kindergarten>100)throw Error('Sprawdź parametry populacji i zasięg');localStorage.setItem('designer-demand-v1',JSON.stringify(cfg));
+const [pop,osm,work]=await Promise.all(['/api/population.php','/api/walbrzych.php','/api/workplaces.php'].map(async u=>{const r=await fetch(u);if(!r.ok)throw Error(u+': HTTP '+r.status);return r.json()}));
+const homes=new Map();for(const f of pop.features){const p=center(f),n=f.properties.residents;if(!p||n<=0)continue;const k=key(p),v=homes.get(k)||{p:[0,0],n:0};v.p[0]+=p[0]*n;v.p[1]+=p[1]*n;v.n+=n;homes.set(k,v)}for(const v of homes.values())v.p=v.p.map(x=>x/v.n);
+const targets={work:[],school:[],kindergarten:[],shop:[],clinic:[],hospital:[]};for(const f of work.features){const p=center(f),n=f.properties.employees;if(p&&n>0)targets.work.push({p,n,shifts:f.properties.shifts||['08:00']})}for(const f of osm.features){const p=center(f);if(!p)continue;for(const k of Object.keys(targets))if(k!=='work'&&f.properties.categories.includes(k))targets[k].push({p,n:1})}
+let seed=123456;const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};const round=x=>Math.floor(x)+(random()<x%1?1:0);
+const out=new Map();function add(a,b,n,kind,h){if(!n)return;const k=[key(a),key(b),kind,h].join('|');const f=out.get(k)||{a,b,n:0,kind,hour:h};f.n+=n;out.set(k,f)}
+for(const [kind,list] of Object.entries(targets)){for(const home of homes.values()){let n=round(home.n*cfg[kind]/100);if(!n)continue;const nearest=list.filter(t=>t.n>0).map(t=>({t,d:dist(home.p,t.p)})).sort((a,b)=>a.d-b.d).slice(0,12);if(!nearest.length)continue;while(n>0&&nearest.length){const weights=nearest.map(({t,d})=>(kind==='work'?t.n:1)*Math.exp(-d/cfg.distance));const total=weights.reduce((a,b)=>a+b,0);if(total<=0)break;let r=random()*total,i=0;while(i<weights.length-1&&(r-=weights[i])>0)i++;const t=nearest[i].t;const chunk=Math.min(n,kind==='work'?t.n:n,Math.max(1,Math.ceil(n/3)));n-=chunk;if(kind==='work'){t.n-=chunk;if(!t.n)nearest.splice(i,1)}let start=kind==='work'?Number((t.shifts[Math.floor(random()*t.shifts.length)]||'08:00').split(':')[0]):kind==='school'||kind==='kindergarten'?8:kind==='shop'?9+Math.floor(random()*10):8+Math.floor(random()*7);const depart=(start+23)%24,back=(start+(kind==='work'?8:kind==='school'?6:kind==='kindergarten'?8:1))%24;add(home.p,t.p,chunk,kind,depart);add(t.p,home.p,chunk,kind,back)}}}
+flows=[...out.values()];draw();
+}catch(e){info.textContent=e.message}finally{run.disabled=false}};
+})();
