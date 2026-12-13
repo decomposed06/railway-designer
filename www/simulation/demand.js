@@ -100,29 +100,33 @@ async function enforceMatomi(routes,report){
  let next=routes.slice(),removed=0,merged=0;
  const maxLength=Number(maxKm.value)||40,point=p=>p.map(x=>Number(x).toFixed(7)).join(','),rank={main:0,secondary:1,peripheral:2};
  if(!busGraph){await report('Prawo Matomiego: wczytywanie grafu drogowego');const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);busGraph=demandRoadGraph((await response.json()).features,true)}
- while(next.length){
- const bad=next.filter(violatesMatomi);if(!bad.length)break;
+ const initialCount=next.length,failed=new Set(),links=new Map();let round=0,pending=0;
+ while(next.length&&round<initialCount){
+ round++;await report('Prawo Matomiego: iteracja '+round+'/'+initialCount+'; pozostało '+next.length+' linii');
+ const bad=next.filter(violatesMatomi);if(!bad.length){if(pending){await frequencyPlan(next);pending=0;continue}break;}
  const candidates=[];
- for(const a of bad)for(const b of next){if(a===b||a.km+b.km>maxLength)continue;
+ for(const a of bad){await new Promise(r=>setTimeout(r,0));for(const b of next){if(a===b||a.km+b.km>maxLength)continue;
  for(const A of [a.path,[...a.path].reverse()])for(const B of [b.path,[...b.path].reverse()]){
  const gap=dist(A.at(-1),B[0]);if(gap>3)continue;
  const walk=dist(A[0],B.at(-1))*60/4.5;
  if(walk<=Math.max(matomiWalkMinutes(a),matomiWalkMinutes(b)))continue;
- candidates.push({a,b,A,B,gap,score:walk/(1+gap)});
- }}
+ const id=[a.name,b.name,point(A[0]),point(B.at(-1)),a.path.length,b.path.length].join('|');if(!failed.has(id))candidates.push({a,b,A,B,gap,id,score:walk/(1+gap)});
+ }}}
  candidates.sort((a,b)=>b.score-a.score);let accepted=false,attempt=0;
- for(const {a,b,A,B,gap} of candidates){
+ for(const {a,b,A,B,gap,id} of candidates){
+ failed.add(id);
  if(++attempt%5===1)await report('Prawo Matomiego: wariant '+attempt+'/'+candidates.length+'; połączono '+merged+'; odrzucono '+removed);
- let path;if(point(A.at(-1))===point(B[0]))path=A.concat(B.slice(1));else{const link=busGraph.route(A.at(-1),B[0]);if(!link||link.km>3||point(link.path[0])!==point(A.at(-1))||point(link.path.at(-1))!==point(B[0]))continue;path=A.concat(link.path.slice(1),B.slice(1))}
+ let path;if(point(A.at(-1))===point(B[0]))path=A.concat(B.slice(1));else{const lk=point(A.at(-1))+'|'+point(B[0]);if(!links.has(lk)){if(links.size>=2000)links.clear();links.set(lk,busGraph.route(A.at(-1),B[0]))}const link=links.get(lk);if(!link||link.km>3||point(link.path[0])!==point(A.at(-1))||point(link.path.at(-1))!==point(B[0]))continue;path=A.concat(link.path.slice(1),B.slice(1))}
  const km=path.slice(1).reduce((n,p,i)=>n+dist(path[i],p),0);if(km>maxLength||new Set(path.map(point)).size!==path.length)continue;
  const keep=(rank[a.tier]??3)<=(rank[b.tier]??3)?a:b,drop=keep===a?b:a;
  const combined={...keep,path,km,interval:Math.min(a.interval,b.interval),demand:(Number(a.demand)||0)+(Number(b.demand)||0)};delete combined.waypoints;
  const trial=next.filter(l=>l!==a&&l!==b).map(l=>({...l}));trial.push(combined);
  if(!preservesComponents(networkComponents(next),networkComponents(trial),new Map([[drop.name,keep.name]])))continue;
  // Allow intermediate extensions that still violate the law, provided both terminal reach and route count improve.
- next=trial;merged++;accepted=true;await report('Prawo Matomiego: połączono '+a.name+' + '+b.name+'; razem '+merged+' połączeń; przeliczanie potoków');await frequencyPlan(next);break;
+ next=trial;merged++;accepted=true;await report('Prawo Matomiego: połączono '+a.name+' + '+b.name+'; razem '+merged+' połączeń; przeliczanie potoków');if(++pending>=10){await frequencyPlan(next);pending=0;failed.clear()}break;
  }
  if(accepted)continue;
+ if(pending){await frequencyPlan(next);pending=0;failed.clear();continue;}
  const reach=accessModel(),points=demandPoints(),coverage=new Map(),counts=new Map();
  for(const l of next){const cells=routeAccessCells(l.path,reach,points);coverage.set(l,cells);for(const k of cells.keys())counts.set(k,(counts.get(k)||0)+1)}
  let dropped=0;
@@ -133,6 +137,7 @@ async function enforceMatomi(routes,report){
  await report('Prawo Matomiego: brak dalszych połączeń; odrzucono '+removed+' linii; pozostało '+next.length);
  await frequencyPlan(next);
  }
+ if(pending)await frequencyPlan(next);
  return {routes:next,removed,merged};
 }
 async function frequencyPlan(routes){
