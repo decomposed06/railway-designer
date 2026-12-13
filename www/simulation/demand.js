@@ -40,7 +40,28 @@ roadGraph=demandRoadGraph(osm.features);const homes=new Map();for(const f of pop
 const targets={work:[],school:[],kindergarten:[],shop:[],clinic:[],hospital:[]};for(const f of work.features){const p=center(f),n=f.properties.employees;if(p&&Number(n)>0)targets.work.push({p,n:Math.floor(Number(n)),shifts:f.properties.shifts?.length?f.properties.shifts:['08:00']})}for(const f of osm.features){const p=center(f);if(!p)continue;for(const k of Object.keys(targets))if(k!=='work'&&f.properties.categories.includes(k))targets[k].push({p,n:1})}
 let seed=123456;const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};const round=x=>Math.floor(x)+(random()<x%1?1:0);
 const out=new Map();function add(a,b,n,kind,h){if(!n)return;const k=[key(a),key(b),kind,h].join('|');const f=out.get(k)||{a,b,n:0,kind,hour:h};f.n+=n;out.set(k,f)}
-for(const [kind,list] of Object.entries(targets)){for(const home of homes.values()){let n=round(home.n*cfg[kind]/100);if(!n)continue;const nearest=list.filter(t=>t.n>0).map(t=>({t,d:dist(home.p,t.p)})).sort((a,b)=>a.d-b.d).slice(0,kind==='work'?64:12);if(!nearest.length)continue;while(n>0&&nearest.length){const weights=nearest.map(({t,d})=>(kind==='work'?t.n:1)*Math.exp(-d/cfg.distance));const total=weights.reduce((a,b)=>a+b,0);if(total<=0)break;let r=random()*total,i=0;while(i<weights.length-1&&(r-=weights[i])>0)i++;const t=nearest[i].t;const chunk=Math.min(n,kind==='work'?t.n:n,Math.max(1,Math.ceil(n/3)));n-=chunk;if(kind==='work'){t.n-=chunk;if(!t.n)nearest.splice(i,1)}let start=kind==='work'?Number((t.shifts[Math.floor(random()*t.shifts.length)]||'08:00').split(':')[0]):kind==='school'||kind==='kindergarten'?8:kind==='shop'?9+Math.floor(random()*10):8+Math.floor(random()*7);const depart=(start+23)%24,back=(start+(kind==='work'?8:kind==='school'?6:kind==='kindergarten'?8:1))%24;add(home.p,t.p,chunk,kind,depart);add(t.p,home.p,chunk,kind,back)}}}
-flows=[...out.values()];workSummary='Praca: '+flows.filter(f=>f.kind==='work').reduce((a,f)=>a+f.n,0).toLocaleString('pl-PL')+' podróży/dobę; zakłady: '+targets.work.length;workStatus.textContent=workSummary;draw();
+// Doubly constrained gravity model (iterative proportional fitting).
+const origins=[...homes.values()].filter(h=>h.n>0),jobs=targets.work;
+const workers=origins.reduce((a,h)=>a+h.n*cfg.work/100,0),positions=jobs.reduce((a,j)=>a+j.n,0),matched=Math.min(workers,positions);
+let assigned=0,gravityError=0;
+if(matched>0){
+ const rows=origins.map(h=>h.n*cfg.work/100*matched/workers),cols=jobs.map(j=>j.n*matched/positions);
+ const kernel=origins.map(h=>Float64Array.from(jobs,j=>Math.exp(-Math.min(700,dist(h.p,j.p)/cfg.distance))));
+ const u=new Float64Array(rows.length),v=new Float64Array(cols.length);v.fill(1);
+ for(let iter=0;iter<100;iter++){
+  for(let i=0;i<rows.length;i++){let sum=0;for(let j=0;j<cols.length;j++)sum+=kernel[i][j]*v[j];u[i]=rows[i]/sum}
+  for(let j=0;j<cols.length;j++){let sum=0;for(let i=0;i<rows.length;i++)sum+=kernel[i][j]*u[i];v[j]=cols[j]/sum}
+  gravityError=0;for(let i=0;i<rows.length;i++){let sum=0;for(let j=0;j<cols.length;j++)sum+=kernel[i][j]*u[i]*v[j];gravityError=Math.max(gravityError,Math.abs(sum-rows[i])/Math.max(1,rows[i]))}if(gravityError<.0001)break;
+ }
+ // Integer allocation with remaining origin and destination capacities.
+ const integerMargins=(values,total)=>{const a=values.map(Math.floor),order=values.map((x,i)=>[x-a[i],i]).sort((a,b)=>b[0]-a[0]);let left=total-a.reduce((x,y)=>x+y,0);for(let i=0;i<left;i++)a[order[i][1]]++;return a};
+ const total=Math.round(matched),rr=integerMargins(rows,total),cc=integerMargins(cols,total);
+ const emit=(i,j,n)=>{if(!n)return;rr[i]-=n;cc[j]-=n;assigned+=n;const t=jobs[j],shifts=t.shifts;let remaining=n;for(let k=0;k<shifts.length;k++){const count=k===shifts.length-1?remaining:Math.floor(n/shifts.length)+(k<n%shifts.length?1:0);remaining-=count;const start=Number(shifts[k].split(':')[0]);add(origins[i].p,t.p,count,'work',(start+23)%24);add(t.p,origins[i].p,count,'work',(start+8)%24)}};
+ const fractions=[];for(let i=0;i<rows.length;i++)for(let j=0;j<cols.length;j++){const x=kernel[i][j]*u[i]*v[j],n=Math.min(rr[i],cc[j],Math.floor(x));emit(i,j,n);if(x%1>0)fractions.push([x%1,i,j])}
+ fractions.sort((a,b)=>b[0]-a[0]);for(const [,i,j] of fractions)if(rr[i]>0&&cc[j]>0)emit(i,j,1);
+ for(let i=0;i<rr.length;i++)if(rr[i]>0){const order=jobs.map((j,k)=>k).filter(k=>cc[k]>0).sort((a,b)=>kernel[i][b]-kernel[i][a]);for(const j of order){emit(i,j,Math.min(rr[i],cc[j]));if(!rr[i])break}}
+}
+for(const [kind,list] of Object.entries(targets)){if(kind==='work')continue;for(const home of homes.values()){let n=round(home.n*cfg[kind]/100);if(!n)continue;const nearest=list.filter(t=>t.n>0).map(t=>({t,d:dist(home.p,t.p)})).sort((a,b)=>a.d-b.d).slice(0,kind==='work'?64:12);if(!nearest.length)continue;while(n>0&&nearest.length){const weights=nearest.map(({t,d})=>(kind==='work'?t.n:1)*Math.exp(-d/cfg.distance));const total=weights.reduce((a,b)=>a+b,0);if(total<=0)break;let r=random()*total,i=0;while(i<weights.length-1&&(r-=weights[i])>0)i++;const t=nearest[i].t;const chunk=Math.min(n,kind==='work'?t.n:n,Math.max(1,Math.ceil(n/3)));n-=chunk;if(kind==='work'){t.n-=chunk;if(!t.n)nearest.splice(i,1)}let start=kind==='work'?Number((t.shifts[Math.floor(random()*t.shifts.length)]||'08:00').split(':')[0]):kind==='school'||kind==='kindergarten'?8:kind==='shop'?9+Math.floor(random()*10):8+Math.floor(random()*7);const depart=(start+23)%24,back=(start+(kind==='work'?8:kind==='school'?6:kind==='kindergarten'?8:1))%24;add(home.p,t.p,chunk,kind,depart);add(t.p,home.p,chunk,kind,back)}}}
+flows=[...out.values()];workSummary='Praca: '+flows.filter(f=>f.kind==='work').reduce((a,f)=>a+f.n,0).toLocaleString('pl-PL')+' podróży/dobę; zakłady: '+targets.work.length+'; przypisani pracownicy: '+assigned+'; nieprzypisani: '+Math.max(0,Math.round(workers)-assigned)+'; wolne stanowiska: '+Math.max(0,positions-assigned)+'; błąd bilansowania: '+(gravityError*100).toFixed(3)+'%';workStatus.textContent=workSummary;draw();
 }catch(e){info.textContent=e.message}finally{run.disabled=false}};
 })();
