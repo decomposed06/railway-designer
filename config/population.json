@@ -1,0 +1,15 @@
+{
+  "levels": {
+    "detached": 2,
+    "house": 2,
+    "semidetached_house": 2,
+    "terrace": 2,
+    "apartments": 4,
+    "residential": 2,
+    "yes": 1
+  },
+  "weights": {
+    "yes": 0.12
+  },
+  "min_area": 35
+}
