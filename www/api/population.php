@@ -14,6 +14,7 @@ if($method==='POST'){
  $x=json_decode(file_get_contents('php://input'),true);
  if(!is_array($x)||!is_string($x['id']??null)||!preg_match('~^(way|relation)/[0-9]+$~D',$x['id'])||!array_key_exists('residents',$x)||($x['residents']!==null&&(!is_int($x['residents'])||$x['residents']<0||$x['residents']>100000)))fail(400,'Nieprawidłowe dane');
 }
+if($method==='POST' && array_key_exists('levels',$x) && $x['levels']!==null && (!is_int($x['levels'])||$x['levels']<1||$x['levels']>80))fail(400,'Nieprawidłowa liczba kondygnacji');
 if(!is_readable($d.'population.geojson'))fail(404,'Uruchom importer populacji');
 $model=load_json($d.'population.geojson');
 $p=$d.'population-overrides.json';
@@ -24,18 +25,23 @@ if($method==='POST'){
 }
 $over=is_file($p)?load_json($p):[];
 if($method==='POST'){
- if($x['residents']===null)unset($over[$x['id']]);
- else $over[$x['id']]=['residents'=>$x['residents'],'edited_by'=>$uid,'edited_at'=>gmdate('c')];
+ if($x['residents']===null && ($x['levels']??null)===null)unset($over[$x['id']]);
+ else $over[$x['id']]=['residents'=>$x['residents'],'levels'=>$x['levels']??null,'edited_by'=>$uid,'edited_at'=>gmdate('c')];
  $tmp=tempnam($d,'pop-');if(!$tmp||file_put_contents($tmp,json_encode((object)$over,JSON_PRETTY_PRINT))===false||!rename($tmp,$p))fail(500,'Nie udało się zapisać');
  flock($lock,LOCK_UN);fclose($lock);
 }
 $sum=0;$groups=[];$corrected=0;
 foreach($model['features'] as &$f){
- $v=&$f['properties'];$v['estimated_residents']=$v['residents'];$v['manual']=isset($over[$f['id']]);
- if($v['manual']){$v['residents']=$over[$f['id']]['residents'];$corrected++;}
+ $v=&$f['properties'];$v['estimated_residents']=$v['residents'];$v['estimated_levels']=$v['levels'];$v['manual']=isset($over[$f['id']]);
+ if($v['manual']){
+ $o=$over[$f['id']];$v['levels']=$o['levels']??$v['levels'];
+ $v['residents']=$o['residents']??(int)round($v['estimated_residents']*$v['levels']/$v['estimated_levels']);
+ $v['manual_residents']=isset($o['residents']);$corrected++;
+ }
+ if($method==='POST'&&$f['id']===$x['id'])$saved=$v;
  $sum+=$v['residents'];$groups[$v['municipality']]=($groups[$v['municipality']]??0)+$v['residents'];unset($v);
 }unset($f);
 $model['metadata']['model_population']=$sum;$model['metadata']['corrected_buildings']=$corrected;
 foreach($model['metadata']['municipalities'] as &$m)$m['allocated']=$groups[$m['code']]??0;unset($m);
-if($method==='POST'){echo json_encode(['ok'=>true,'residents'=>$x['residents']??$base,'manual'=>$x['residents']!==null,'model_population'=>$sum,'corrected_buildings'=>$corrected]);exit;}
+if($method==='POST'){echo json_encode(['ok'=>true,'residents'=>$saved['residents'],'levels'=>$saved['levels'],'manual'=>$saved['manual'],'manual_residents'=>$saved['manual_residents']??false,'model_population'=>$sum,'corrected_buildings'=>$corrected]);exit;}
 echo json_encode($model);
