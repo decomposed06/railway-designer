@@ -40,16 +40,17 @@ def main():
     else:
         meta=api('variables/'+str(a.variable));print('BDL variable:',meta,flush=True)
         totals={}
-        # BDL territorial IDs: 12 digits, TERYT province/county/gmina
-        # are encoded after the regional prefix. Query by variable for
-        # the relevant county parents, then match the territorial suffix.
+        # Query population by variable and decode the territorial ID.
         def rows(d):
             if 'results' in d: return d['results']
             return [dict(x.get('attributes',{}),id=x['id']) for x in d.get('data',[])]
         def match(uid):
             uid=str(uid)
-            # BDL uses a five-digit regional prefix followed by TERYT.
-            return next((code for code in codes if uid.endswith(code) or uid.endswith(code[2:]+'0')),None)
+            # Example: Bochnia 011212001011 -> TERYT 1201011.
+            if len(uid)!=12 or not uid.isdigit():return None
+            code=uid[2:4]+uid[-5:]
+            return code if code in m.items else None
+        assert '011212001011'[2:4]+'011212001011'[-5:]=='1201011'
         for page in range(0,100):
             d=api('data/by-variable/'+str(a.variable),**{'unit-level':6,'year':a.year,'page-size':100,'page':page})
             batch=rows(d)
