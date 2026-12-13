@@ -109,7 +109,7 @@ function preservesComponents(before,after,aliases=new Map()){
  const groups=new Map();for(const [name,id] of before){const n=aliases.get(name)||name;if(!after.has(n))continue;const component=after.get(n);if(groups.has(id)&&groups.get(id)!==component)return false;groups.set(id,component)}return true;
 }
 
-optimize.onclick=async()=>{if(!lines.length||!flows.length){status.textContent='Wczytaj sieć i podróże';return}if(activeEditor){status.textContent='Zakończ edycję trasy';return}optimize.disabled=generate.disabled=undoOptimize.disabled=true;const pause=()=>new Promise(r=>setTimeout(r,0));const original=lines;try{
+const pruneNetwork=async()=>{if(!lines.length||!flows.length){status.textContent='Wczytaj sieć i podróże';return}if(activeEditor){status.textContent='Zakończ edycję trasy';return}optimize.disabled=generate.disabled=undoOptimize.disabled=true;const pause=()=>new Promise(r=>setTimeout(r,0));const original=lines;try{
  const eligible=residentialHubs.filter(h=>h.n>=Math.max(1,Number(threshold.value)||100)).concat(mandatory,[{p:[50.697,16.444],k:'walim'}]),radius=Math.max(.1,Number(access.value)/1000||.8);
  const near=(p,path)=>{for(let i=1;i<path.length;i++){const a=path[i-1],b=path[i],x=(p[1]-a[1])*70,y=(p[0]-a[0])*111,dx=(b[1]-a[1])*70,dy=(b[0]-a[0])*111,t=Math.max(0,Math.min(1,(x*dx+y*dy)/Math.max(1e-12,dx*dx+dy*dy)));if(Math.hypot(x-t*dx,y-t*dy)<=radius)return true}return false};
  const od=new Map();for(const f of flows){const a=key(f.a),b=key(f.b);if(a===b)continue;const k=[a,b].sort().join('|');od.set(k,(od.get(k)||0)+f.n)}
@@ -120,11 +120,11 @@ optimize.onclick=async()=>{if(!lines.length||!flows.length){status.textContent='
  status.textContent='Analiza połączeń bazowych…';await pause();const originalComponents=networkComponents(original),baseline=connected(records),fraction=Number(tolerance.value)/100,baselineTrips=pairs.reduce((n,p,i)=>n+(baseline[i]?p.n:0),0),allowedLoss=baselineTrips*fraction;let current=records.slice(),removed=0,checked=0;const cost=l=>l.km*Math.max(3,1920/Math.max(1,Number(l.interval)||60));
  const order=records.filter(r=>r.l.tier==='peripheral').sort((a,b)=>cost(b.l)-cost(a.l));for(const r of order){if(r.homes.some(i=>homeCounts[i]<=1))continue;const trial=current.filter(x=>x!==r);if(!trial.length||!preservesComponents(originalComponents,networkComponents(trial.map(x=>x.l))))continue;const result=connected(trial);if(pairs.reduce((n,p,i)=>n+(baseline[i]&&!result[i]?p.n:0),0)<=allowedLoss){current=trial;for(const i of r.homes)homeCounts[i]--;removed++}if(++checked%3===0){status.textContent='Optymalizacja: '+checked+' prób, usunięto '+removed+' linii';await pause()}}
  let next=current.map(r=>r.l);status.textContent='Przeliczanie częstotliwości…';await pause();const before=original.map(l=>JSON.parse(JSON.stringify(l)));const missedBefore=frequencyPlan(before),totalTransit=pairs.reduce((n,p)=>n+p.n,0)*Number(modeShare.value)/100,missedLimit=missedBefore+Math.floor(Math.max(0,totalTransit-missedBefore)*fraction);let missedAfter=frequencyPlan(next);const excluded=records.filter(r=>!current.includes(r));let restored=0;while((missedAfter>missedLimit)&&excluded.length){const batch=excluded.splice(0,Math.min(excluded.length,Math.max(1,Math.ceil(excluded.length/4))));next.push(...batch.map(r=>r.l));restored+=batch.length;status.textContent='Przywracanie połączeń: '+restored+'; pozostało '+next.length+' linii';await pause();missedAfter=frequencyPlan(next)}if(!preservesComponents(originalComponents,networkComponents(next)))throw Error('Optymalizacja rozdzieliłaby sieć');if(missedAfter>missedLimit)throw Error('Nie udało się zachować obsługi podróży; poprzednia sieć pozostaje bez zmian');const kmBefore=original.reduce((n,l)=>n+l.km,0),kmAfter=next.reduce((n,l)=>n+l.km,0);optimizationBackup=original;lines=next;saveNet();renderNet();status.textContent='Optymalizacja: '+original.length+' → '+next.length+' linii; '+kmBefore.toFixed(1)+' → '+kmAfter.toFixed(1)+' km tras; dodatkowe podróże bez połączenia: '+Math.max(0,missedAfter-missedBefore)+' (limit '+(missedLimit-missedBefore)+'); '+frequencyPlan.summary;
- }catch(e){status.textContent='Optymalizacja: '+e.message;console.error(e)}finally{optimize.disabled=generate.disabled=false;undoOptimize.disabled=!optimizationBackup}};
+ }catch(e){status.textContent='Optymalizacja: '+e.message;console.error(e);throw e}finally{optimize.disabled=generate.disabled=false;undoOptimize.disabled=!optimizationBackup}};
 
 const mergeLabel=make('span',' Minimalny wspólny przebieg: 70% '),mergeShare=make('input');mergeShare.type='range';mergeShare.min=20;mergeShare.max=100;mergeShare.step=5;mergeShare.value=70;mergeShare.oninput=()=>{mergeLabel.textContent=' Minimalny wspólny przebieg: '+mergeShare.value+'% '};
-const mergeButton=make('button','Scal podobne linie');const joinButton=make('button','Połącz krótkie linie i fragmenty sieci');
-mergeButton.onclick=async()=>{
+const mergeButton=make('button','Scal podobne linie');const joinButton=make('button','Połącz krótkie linie i fragmenty sieci');mergeButton.hidden=joinButton.hidden=true;
+const mergeNetwork=async()=>{
  if(!lines.length||!flows.length||activeEditor||optimize.disabled||generate.disabled){status.textContent='Wczytaj sieć i podróże oraz zakończ inne operacje';return}
  mergeButton.disabled=optimize.disabled=generate.disabled=undoOptimize.disabled=true;
  const original=lines,pause=()=>new Promise(r=>setTimeout(r,0)),clone=l=>JSON.parse(JSON.stringify(l)),point=p=>p.map(v=>Number(v).toFixed(7)).join(','),length=p=>p.slice(1).reduce((n,v,i)=>n+dist(p[i],v),0);
@@ -154,10 +154,10 @@ mergeButton.onclick=async()=>{
  }
  if(merged){optimizationBackup=original;lines=next;saveNet();renderNet()}
  const missed=frequencyPlan(next);status.textContent='Scalanie: '+original.length+' → '+next.length+' linii; połączono '+merged+' par; dodatkowe podróże bez połączenia: '+Math.max(0,missed-baseline)+' (limit '+(limit-baseline)+'); '+frequencyPlan.summary;
- }catch(e){status.textContent='Scalanie: '+e.message;console.error(e)}finally{mergeButton.disabled=optimize.disabled=generate.disabled=false;undoOptimize.disabled=!optimizationBackup}
+ }catch(e){status.textContent='Scalanie: '+e.message;console.error(e);throw e}finally{mergeButton.disabled=optimize.disabled=generate.disabled=false;undoOptimize.disabled=!optimizationBackup}
 };
 
-joinButton.onclick=async()=>{
+const joinNetwork=async()=>{
  if(!lines.length||!flows.length||activeEditor||generate.disabled||optimize.disabled)return;
  const original=lines,pause=()=>new Promise(r=>setTimeout(r,0)),clone=l=>JSON.parse(JSON.stringify(l)),point=p=>p.map(x=>Number(x).toFixed(7)).join(','),maxLength=Number(maxKm.value)||40
  joinButton.disabled=generate.disabled=optimize.disabled=mergeButton.disabled=true;
@@ -193,7 +193,20 @@ joinButton.onclick=async()=>{
  if(!added)break;status.textContent='Łączenie fragmentów: '+bridges;await pause();
  }
  const missed=frequencyPlan(next);if(missed>lossLimit)throw Error('Zbyt duża utrata podróży');if(lines!==original)throw Error('Sieć zmieniono podczas operacji');optimizationBackup=original;lines=next;saveNet();renderNet();status.textContent='Połączono odcinki: '+joined+'; nowe łączniki: '+bridges+'; części sieci: '+new Set(networkComponents(next).values()).size+'; '+frequencyPlan.summary;
- }catch(e){status.textContent='Łączenie: '+e.message;console.error(e)}finally{joinButton.disabled=generate.disabled=optimize.disabled=mergeButton.disabled=false;undoOptimize.disabled=!optimizationBackup}
+ }catch(e){status.textContent='Łączenie: '+e.message;console.error(e);throw e}finally{joinButton.disabled=generate.disabled=optimize.disabled=mergeButton.disabled=false;undoOptimize.disabled=!optimizationBackup}
+};
+
+let optimizingAll=false;
+optimize.onclick=async()=>{
+ if(optimizingAll||generate.disabled||!lines.length||!flows.length||activeEditor)return;
+ optimizingAll=true;const original=JSON.parse(JSON.stringify(lines)),previousBackup=optimizationBackup;
+ try{
+ await joinNetwork();await mergeNetwork();await pruneNetwork();
+ if(new Set(networkComponents(lines).values()).size!==1)throw Error('Nie udało się połączyć wszystkich fragmentów sieci');
+ frequencyPlan(lines);saveNet();renderNet();optimizationBackup=original;
+ status.textContent='Optymalizacja zakończona: '+original.length+' → '+lines.length+' linii; spójna sieć; '+frequencyPlan.summary;
+ }catch(e){lines=original;optimizationBackup=previousBackup;saveNet();renderNet();status.textContent='Optymalizacja przerwana: '+e.message+'; przywrócono poprzednią sieć';console.error(e)}
+ finally{optimizingAll=false;undoOptimize.disabled=!optimizationBackup}
 };
 generate.onclick=async()=>{if(!flows.length){status.textContent='Najpierw wygeneruj podróże';alert(status.textContent);return}if(!busGraph){generate.disabled=true;status.textContent='Wczytywanie dróg…';try{const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);const osm=await response.json();networkFeatures=osm.features;busGraph=demandRoadGraph(osm.features,true)}catch(e){status.textContent='Błąd wczytywania dróg: '+e.message;alert(status.textContent);return}finally{generate.disabled=false}}const lo=Number(minKm.value),mid=Number(preferredKm.value),hi=Number(maxKm.value);if(!(lo>0&&lo<=mid&&mid<=hi)){status.textContent='Sprawdź zakres długości';return}if(lines.length&&!confirm('Zastąpić aktualny projekt?'))return;
 generate.disabled=true;const pause=()=>new Promise(r=>setTimeout(r,0));try{status.textContent='Przygotowanie generatora…';await pause();
