@@ -12,7 +12,12 @@ if($method==='POST'){
  if(empty($_SESSION['csrf'])||!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))fail(403,'Nieprawidłowy token CSRF');
  session_write_close();
  $x=json_decode(file_get_contents('php://input'),true);
- if(!is_array($x)||!is_string($x['id']??null)||!preg_match('~^(way|relation)/[0-9]+$~D',$x['id'])||!array_key_exists('residents',$x)||($x['residents']!==null&&(!is_int($x['residents'])||$x['residents']<0||$x['residents']>100000)))fail(400,'Nieprawidłowe dane');
+ $bulk=is_array($x)&&array_key_exists('ids',$x);
+ if($bulk){
+ if(!is_array($x['ids'])||count($x['ids'])<1||count($x['ids'])>5000||!is_int($x['residents']??null)||$x['residents']<0||$x['residents']>100000)fail(400,'Nieprawidłowe dane masowej edycji');
+ foreach($x['ids'] as $id)if(!is_string($id)||!preg_match('~^(way|relation)/[0-9]+$~D',$id))fail(400,'Nieprawidłowy identyfikator');
+ $ids=array_fill_keys($x['ids'],true);
+ }else if(!is_array($x)||!is_string($x['id']??null)||!preg_match('~^(way|relation)/[0-9]+$~D',$x['id'])||!array_key_exists('residents',$x)||($x['residents']!==null&&(!is_int($x['residents'])||$x['residents']<0||$x['residents']>100000)))fail(400,'Nieprawidłowe dane');
 }
 if($method==='POST' && array_key_exists('levels',$x) && $x['levels']!==null && (!is_int($x['levels'])||$x['levels']<1||$x['levels']>80))fail(400,'Nieprawidłowa liczba kondygnacji');
 $cfg=load_json(dirname(__DIR__,2).'/config/population.json');
@@ -22,13 +27,14 @@ if(!is_readable($d.'population.geojson'))fail(404,'Uruchom importer populacji');
 $model=load_json($d.'population.geojson');
 $p=$d.'population-overrides.json';
 if($method==='POST'){
+ if($bulk){$found=[];foreach($model['features'] as $f)if(isset($ids[$f['id']]))$found[$f['id']]=true;if(count($found)!==count($ids))fail(404,'Nieznany budynek');}else{
  $base=null;foreach($model['features'] as $f)if($f['id']===$x['id']){$base=$f['properties']['residents'];break;}
- if($base===null)fail(404,'Nieznany budynek');
+ if($base===null)fail(404,'Nieznany budynek');}
  $lock=fopen($d.'population-overrides.lock','c');if(!$lock||!flock($lock,LOCK_EX))fail(500,'Brak dostępu do zapisu');
 }
 $over=is_file($p)?load_json($p):[];
 if($method==='POST'){
- if($x['residents']===null && ($x['levels']??null)===null && ($x['kind']??null)===null)unset($over[$x['id']]);
+ if($bulk){foreach($ids as $id=>$_){if(($over[$id]['kind']??null)==='nonresidential')fail(400,'Zaznaczono budynek niemieszkalny: '.$id);$over[$id]=array_merge($over[$id]??[],['residents'=>$x['residents'],'edited_by'=>$uid,'edited_at'=>gmdate('c')]);}}else if($x['residents']===null && ($x['levels']??null)===null && ($x['kind']??null)===null)unset($over[$x['id']]);
  else $over[$x['id']]=['residents'=>$x['residents'],'levels'=>$x['levels']??null,'kind'=>$x['kind']??null,'edited_by'=>$uid,'edited_at'=>gmdate('c')];
  $tmp=tempnam($d,'pop-');if(!$tmp||file_put_contents($tmp,json_encode((object)$over,JSON_PRETTY_PRINT))===false||!rename($tmp,$p))fail(500,'Nie udało się zapisać');
  flock($lock,LOCK_UN);fclose($lock);
@@ -47,11 +53,12 @@ foreach($model['features'] as &$f){
  $v['residents']=$v['kind']==='nonresidential'?0:($o['residents']??(int)round($v['area']*$v['levels']*$weight*($densities[$v['municipality']]??0)));
  $v['manual_residents']=isset($o['residents']);$corrected++;
  }
- if($method==='POST'&&$f['id']===$x['id'])$saved=$v;
+ if($method==='POST'){if($bulk&&isset($ids[$f['id']]))$savedBulk[$f['id']]=$v;elseif(!$bulk&&$f['id']===$x['id'])$saved=$v;}
  $sum+=$v['residents'];$groups[$v['municipality']]=($groups[$v['municipality']]??0)+$v['residents'];unset($v);
 }unset($f);
 $model['metadata']['densities']=$densities;$model['metadata']['weights']=$cfg['weights'];
 $model['metadata']['model_population']=$sum;$model['metadata']['corrected_buildings']=$corrected;
 foreach($model['metadata']['municipalities'] as &$m)$m['allocated']=$groups[$m['code']]??0;unset($m);
+if($method==='POST'&&$bulk){echo json_encode(['ok'=>true,'buildings'=>$savedBulk,'model_population'=>$sum,'corrected_buildings'=>$corrected]);exit;}
 if($method==='POST'){echo json_encode(['ok'=>true,'residents'=>$saved['residents'],'levels'=>$saved['levels'],'kind'=>$saved['kind'],'manual'=>$saved['manual'],'manual_residents'=>$saved['manual_residents']??false,'model_population'=>$sum,'corrected_buildings'=>$corrected]);exit;}
 echo json_encode($model);
