@@ -28,11 +28,19 @@ def categories(t, road=False):
 class Boundary(osmium.SimpleHandler):
     def __init__(self):
         super().__init__()
-        self.geometry = None
+        self.geometries = {}
         self.factory = osmium.geom.GeoJSONFactory()
     def area(self, a):
-        if a.tags.get("boundary") == "administrative" and a.tags.get("name") == "Wałbrzych" and a.tags.get("teryt:terc") == "0265011":
-            self.geometry = json.loads(self.factory.create_multipolygon(a))
+        if a.tags.get("boundary") != "administrative": return
+        code = a.tags.get("teryt:terc", "")
+        name = a.tags.get("name", "").lower()
+        level = a.tags.get("admin_level", "")
+        key = None
+        if code in ("0265", "0265011") or (name == "wałbrzych" and level == "6"): key = "city"
+        elif code == "0221" or (name == "powiat wałbrzyski" and level == "6"): key = "walbrzyski"
+        elif code == "0219" or (name == "powiat świdnicki" and level == "6"): key = "swidnicki"
+        if key and (key not in self.geometries or level == "6"):
+            self.geometries[key] = json.loads(self.factory.create_multipolygon(a))
 
 class Features(osmium.SimpleHandler):
     def __init__(self):
@@ -79,10 +87,15 @@ def main():
             subprocess.run(["osmium","tags-filter",str(args.pbf),"r/boundary=administrative","-o",str(admin)],check=True)
             b=Boundary()
             b.apply_file(str(admin),locations=True,idx="flex_mem")
-            if b.geometry is None: raise RuntimeError("City boundary not found; supply --boundary")
+            missing = {"city","walbrzyski","swidnicki"} - b.geometries.keys()
+            if missing: raise RuntimeError("Missing boundaries: "+", ".join(sorted(missing))+"; supply --boundary")
+            polygons = []
+            for key, geom in b.geometries.items():
+                print("Boundary:", key, flush=True)
+                polygons.extend(geom["coordinates"] if geom["type"]=="MultiPolygon" else [geom["coordinates"]])
             boundary=tmp/"boundary.geojson"
-            boundary.write_text(json.dumps({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":b.geometry}]}))
-        print("Extracting city with complete ways...",flush=True)
+            boundary.write_text(json.dumps({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"MultiPolygon","coordinates":polygons}}]}))
+        print("Extracting region with complete ways...",flush=True)
         city=tmp/"city.osm.pbf"
         subprocess.run(["osmium","extract","-p",str(boundary),"-s","smart",str(args.pbf),"-o",str(city)],check=True)
         print("Building GeoJSON...",flush=True)
@@ -90,7 +103,7 @@ def main():
         f.apply_file(str(city),locations=True,idx="flex_mem")
         counts=Counter(c for feature in f.features.values() for c in feature["properties"]["categories"])
         if not counts["building"] or not counts["road"]: raise RuntimeError("Missing essential city data")
-        result={"type":"FeatureCollection","metadata":{"city":"Wałbrzych","source":"OpenStreetMap contributors / Geofabrik","importedAt":datetime.now(timezone.utc).isoformat(),"counts":dict(counts)},"features":list(f.features.values())}
+        result={"type":"FeatureCollection","metadata":{"city":"Wałbrzych i powiaty wałbrzyski oraz świdnicki","source":"OpenStreetMap contributors / Geofabrik","importedAt":datetime.now(timezone.utc).isoformat(),"counts":dict(counts)},"features":list(f.features.values())}
         target=tmp/"osm.geojson"
         with target.open("w") as stream: json.dump(result,stream,ensure_ascii=False,separators=(",",":"))
         target.chmod(0o644)
