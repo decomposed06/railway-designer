@@ -1,5 +1,6 @@
 <?php
 header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
 $d=dirname(__DIR__,2).'/data/walbrzych/';
 function fail($status,$msg){http_response_code($status);echo json_encode(['error'=>$msg]);exit;}
 if($_SERVER['REQUEST_METHOD']==='GET'){
