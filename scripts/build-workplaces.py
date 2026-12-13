@@ -7,6 +7,8 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 D=ROOT/'data/walbrzych'
 cfg=json.loads((ROOT/'config/workplaces.json').read_text())
 project=Transformer.from_crs(4326,2180,always_xy=True).transform
+local=D/'workplace-overrides.json'
+if local.exists():cfg['overrides'].update(json.loads(local.read_text()))
 features=[]
 seen=set()
 for f in json.loads((D/'osm.geojson').read_text())['features']:
