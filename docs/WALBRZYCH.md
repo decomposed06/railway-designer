@@ -1,0 +1,3 @@
+# Import Wałbrzycha
+
+Uruchom z katalogu repozytorium: `php scripts/import-walbrzych.php` (PHP CLI z cURL). Import używa Overpass i zapisuje atomowo data/walbrzych/osm.geojson poza document root. Dane są ignorowane przez Git. Opcjonalnie OVERPASS_URL zmienia endpoint. API /api/walbrzych.php odczytuje snapshot; /simulation/ pokazuje warstwy. W razie pustego wyniku zweryfikuj tagi granicy administracyjnej w OSM. Relacje mają przybliżony punkt zamiast pełnej geometrii. Obiekty mogą należeć do kilku kategorii; nie sumować ich jako populacji. Miejsca pracy są jedynie potencjalnymi lokalizacjami. Dane OSM: ODbL, © OpenStreetMap contributors. Brak automatycznego harmonogramu aktualizacji.\n
