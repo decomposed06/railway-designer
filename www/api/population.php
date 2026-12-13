@@ -1,5 +1,41 @@
 <?php
 header('Content-Type: application/json; charset=utf-8');
-$p=dirname(__DIR__,2).'/data/walbrzych/population.geojson';
-if(!is_readable($p)){http_response_code(404);echo json_encode(['error'=>'Uruchom importer populacji']);exit;}
-readfile($p);
+header('Cache-Control: no-store');
+$d=dirname(__DIR__,2).'/data/walbrzych/';
+function fail($status,$msg){http_response_code($status);echo json_encode(['error'=>$msg]);exit;}
+function load_json($p){$v=json_decode(file_get_contents($p),true);if(!is_array($v))fail(500,'Uszkodzony plik danych');return $v;}
+$method=$_SERVER['REQUEST_METHOD'];
+if(!in_array($method,['GET','POST'],true))fail(405,'Method not allowed');
+if($method==='POST'){
+ require dirname(__DIR__).'/auth-session.php';
+ $uid=designer_uid();if(!$uid)fail(403,'Zaloguj się do Phototrans.eu');
+ if(empty($_SESSION['csrf'])||!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))fail(403,'Nieprawidłowy token CSRF');
+ session_write_close();
+ $x=json_decode(file_get_contents('php://input'),true);
+ if(!is_array($x)||!is_string($x['id']??null)||!preg_match('~^(way|relation)/[0-9]+$~D',$x['id'])||!array_key_exists('residents',$x)||($x['residents']!==null&&(!is_int($x['residents'])||$x['residents']<0||$x['residents']>100000)))fail(400,'Nieprawidłowe dane');
+}
+if(!is_readable($d.'population.geojson'))fail(404,'Uruchom importer populacji');
+$model=load_json($d.'population.geojson');
+$p=$d.'population-overrides.json';
+if($method==='POST'){
+ $base=null;foreach($model['features'] as $f)if($f['id']===$x['id']){$base=$f['properties']['residents'];break;}
+ if($base===null)fail(404,'Nieznany budynek');
+ $lock=fopen($d.'population-overrides.lock','c');if(!$lock||!flock($lock,LOCK_EX))fail(500,'Brak dostępu do zapisu');
+}
+$over=is_file($p)?load_json($p):[];
+if($method==='POST'){
+ if($x['residents']===null)unset($over[$x['id']]);
+ else $over[$x['id']]=['residents'=>$x['residents'],'edited_by'=>$uid,'edited_at'=>gmdate('c')];
+ $tmp=tempnam($d,'pop-');if(!$tmp||file_put_contents($tmp,json_encode((object)$over,JSON_PRETTY_PRINT))===false||!rename($tmp,$p))fail(500,'Nie udało się zapisać');
+ flock($lock,LOCK_UN);fclose($lock);
+}
+$sum=0;$groups=[];$corrected=0;
+foreach($model['features'] as &$f){
+ $v=&$f['properties'];$v['estimated_residents']=$v['residents'];$v['manual']=isset($over[$f['id']]);
+ if($v['manual']){$v['residents']=$over[$f['id']]['residents'];$corrected++;}
+ $sum+=$v['residents'];$groups[$v['municipality']]=($groups[$v['municipality']]??0)+$v['residents'];unset($v);
+}unset($f);
+$model['metadata']['model_population']=$sum;$model['metadata']['corrected_buildings']=$corrected;
+foreach($model['metadata']['municipalities'] as &$m)$m['allocated']=$groups[$m['code']]??0;unset($m);
+if($method==='POST'){echo json_encode(['ok'=>true,'residents'=>$x['residents']??$base,'manual'=>$x['residents']!==null,'model_population'=>$sum,'corrected_buildings'=>$corrected]);exit;}
+echo json_encode($model);
