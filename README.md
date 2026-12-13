@@ -1,7 +1,9 @@
-# Railway Designer
+# Phototrans Designer
 
-Projektowanie tras kolejowych i profili podłużnych.
+Platforma projektowania i symulacji transportu.
 
-DocumentRoot: `www/`.
+- `/railway/`: istniejący projektant kolejowy.
+- `/simulation/`: przygotowywany symulator Wałbrzycha.
+- `/api/terrain.php`: istniejące API NMT, bez zmian.
 
-Prototyp nie jest narzędziem do certyfikowanego projektowania inżynierskiego.
+Document root: `www/`. Zobacz `docs/ARCHITECTURE.md`.
