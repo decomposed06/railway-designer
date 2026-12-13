@@ -13,7 +13,7 @@ $parts=[
  'workplaces'=>'nwr["office"](area.city);nwr["industrial"](area.city);nwr["landuse"~"^(industrial|commercial|retail|residential)$"](area.city);',
  'transit'=>'nwr["public_transport"](area.city);nwr["highway"="bus_stop"](area.city);'
 ];
-$endpoints=getenv('OVERPASS_URL')?[getenv('OVERPASS_URL')]:['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+$endpoints=getenv('OVERPASS_URL')?[getenv('OVERPASS_URL')]:['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'];
 $refresh=in_array('--refresh',$argv,true);
 $cache=$dir.'/overpass';
 if(!is_dir($cache)&&!mkdir($cache,0775,true)) throw new RuntimeException('Cannot create cache');
@@ -22,12 +22,12 @@ function requestOverpass(string $query,array $endpoints): array {
     for($round=0;$round<2;$round++){
         foreach($endpoints as $endpoint){
             fwrite(STDERR,"  $endpoint (attempt ".($round+1).")\n");
-            $ch=curl_init($endpoint);
-            curl_setopt_array($ch,[CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>http_build_query(['data'=>$query]),CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>20,CURLOPT_TIMEOUT=>240,CURLOPT_USERAGENT=>'Phototrans Designer/1.0 (designer.phototrans.eu)',CURLOPT_ENCODING=>'']);
+            $ch=curl_init($endpoint.'?'.http_build_query(['data'=>$query], '', '&', PHP_QUERY_RFC3986));
+            curl_setopt_array($ch,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>20,CURLOPT_TIMEOUT=>240,CURLOPT_USERAGENT=>'Phototrans Designer/1.0 (designer.phototrans.eu)',CURLOPT_ENCODING=>'']);
             $raw=curl_exec($ch);$status=curl_getinfo($ch,CURLINFO_HTTP_CODE);$error=curl_error($ch);curl_close($ch);
             if($raw!==false && $status===200){
                 try{$d=json_decode($raw,true,512,JSON_THROW_ON_ERROR);if(isset($d['elements'])&&is_array($d['elements'])&&empty($d['remark']))return $d;$last=$d['remark']??'Invalid response';}catch(JsonException $e){$last=$e->getMessage();}
-            }else{$last="HTTP $status $error";}
+            }else{$last="HTTP $status $error ".substr(strip_tags((string)$raw),0,500);}
             fwrite(STDERR,"  Failed: $last\n");sleep(10);
         }
         if($round===0)sleep(20);
@@ -45,7 +45,29 @@ foreach($parts as $name=>$body){
         if(isset($candidate['elements'])&&is_array($candidate['elements'])&&empty($candidate['remark'])){$d=$candidate;fwrite(STDERR,"  cache hit\n");}
     }
     if($d===null){
-        $d=requestOverpass($query,$endpoints);
+        try {
+            $d=requestOverpass($query,$endpoints);
+        } catch(RuntimeException $e) {
+            if(in_array($name,['buildings','roads'],true)) throw $e;
+            // Smaller type-specific requests, with independent resumable cache.
+            $d=['elements'=>[]];
+            foreach(['node','way','relation'] as $type){
+                $sub=str_replace('nwr[',$type.'[',$body);
+                if($type!=='node') $sub=str_replace('nwr[',$type.'[',$sub);
+                $q='[out:json][timeout:60];'.$area.'('.$sub.');out geom;';
+                $p=$cache.'/'.$name.'-'.$type.'-'.substr(hash('sha256',$q),0,12).'.json';
+                $part=(!$refresh&&is_readable($p))?json_decode(file_get_contents($p),true):null;
+                if(!isset($part['elements'])||!empty($part['remark'])){
+                    $part=requestOverpass($q,$endpoints);
+                    $tmp=tempnam($cache,'part-');
+                    if($tmp===false)throw new RuntimeException('Cannot create cache file');
+                    try{if(file_put_contents($tmp,json_encode($part,JSON_THROW_ON_ERROR))===false||!rename($tmp,$p))throw new RuntimeException('Cannot save cache');}finally{if(is_file($tmp))unlink($tmp);}
+                    sleep(3);
+                }
+                foreach($part['elements'] as $el)$d['elements'][$el['type'].'/'.$el['id']]=$el;
+            }
+            $d['elements']=array_values($d['elements']);
+        }
         if(in_array($name,['buildings','roads'],true)&&empty($d['elements']))throw new RuntimeException("Empty $name: verify OSM boundary tags");
         $tmp=tempnam($cache,'part-');
         if($tmp===false)throw new RuntimeException('Cannot create cache file');
