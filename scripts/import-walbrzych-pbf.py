@@ -21,7 +21,7 @@ def categories(t, road=False):
     a = {"school":"school","kindergarten":"kindergarten","hospital":"hospital",
          "clinic":"clinic","doctors":"clinic","university":"education","college":"education"}
     if t.get("amenity") in a: c.append(a[t["amenity"]])
-    if "shop" in t: c.append("shop")
+    if "shop" in t or t.get("building") == "mall": c.append("shop")
     if "office" in t or "industrial" in t or t.get("landuse") in ("industrial","commercial","retail"): c.append("workplace")
     if "public_transport" in t or t.get("highway") == "bus_stop": c.append("transit")
     return c
