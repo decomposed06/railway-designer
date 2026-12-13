@@ -122,7 +122,13 @@ async function enforceMatomi(routes,report){
  next=trial;merged++;accepted=true;await report('Prawo Matomiego: połączono '+a.name+' + '+b.name+'; razem '+merged+' połączeń; przeliczanie potoków');await frequencyPlan(next);break;
  }
  if(accepted)continue;
- const rejected=new Set(bad);next=next.filter(l=>!rejected.has(l));removed+=bad.length;
+ const reach=accessModel(),points=demandPoints(),coverage=new Map(),counts=new Map();
+ for(const l of next){const cells=routeAccessCells(l.path,reach,points);coverage.set(l,cells);for(const k of cells.keys())counts.set(k,(counts.get(k)||0)+1)}
+ let dropped=0;
+ for(const l of bad){const cells=coverage.get(l);if([...cells.keys()].some(k=>counts.get(k)<=1))continue;
+ const trial=next.filter(x=>x!==l);if(!trial.length||!preservesComponents(networkComponents(next),networkComponents(trial)))continue;
+ next=trial;for(const k of cells.keys())counts.set(k,counts.get(k)-1);removed++;dropped++}
+ if(!dropped){await report('Prawo Matomiego: zachowano '+bad.length+' linii wymaganych dla dostępności');break;}
  await report('Prawo Matomiego: brak dalszych połączeń; odrzucono '+removed+' linii; pozostało '+next.length);
  await frequencyPlan(next);
  }
