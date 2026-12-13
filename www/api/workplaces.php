@@ -12,7 +12,10 @@ if($_SERVER['REQUEST_METHOD']==='GET'){
 }
 if($_SERVER['REQUEST_METHOD']!=='POST')fail(405,'Method not allowed');
 // Require web-server authenticated editor; never allow anonymous writes.
-if(empty($_SERVER['REMOTE_USER']))fail(403,'Edycja wymaga uwierzytelnienia HTTP na serwerze');
+require dirname(__DIR__).'/auth-session.php';
+$uid=designer_uid();if(!$uid)fail(403,'Zaloguj się do Phototrans.eu');
+if(empty($_SESSION['csrf'])||!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))fail(403,'Nieprawidłowy token CSRF');
+session_write_close();
 if(($_SERVER['HTTP_X_REQUESTED_WITH']??'')!=='WorkplaceEditor')fail(403,'Invalid request');
 $x=json_decode(file_get_contents('php://input'),true);
 if(!is_array($x)||!preg_match('~^(node|way|relation)/[0-9]+$~D',$x['id']??'')||!is_int($x['employees']??null)||$x['employees']<0||$x['employees']>100000)fail(400,'Nieprawidłowe dane');
@@ -25,6 +28,6 @@ if(!$found)fail(404,'Nieznany obiekt');
 $lock=fopen($d.'workplace-overrides.lock','c');if(!$lock||!flock($lock,LOCK_EX))fail(500,'Brak dostępu do zapisu');
 $p=$d.'workplace-overrides.json';$over=is_file($p)?json_decode(file_get_contents($p),true):[];
 if(!is_array($over))fail(500,'Uszkodzony plik korekt');
-$over[$x['id']]=['employees'=>$x['employees'],'shifts'=>array_values(array_unique($shifts)),'source'=>'Korekta ręczna','year'=>(int)date('Y')];
+$over[$x['id']]=['employees'=>$x['employees'],'shifts'=>array_values(array_unique($shifts)),'source'=>'Korekta ręczna','edited_by'=>$uid,'year'=>(int)date('Y')];
 $tmp=tempnam($d,'override-');if(!$tmp||file_put_contents($tmp,json_encode($over,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE))===false||!rename($tmp,$p))fail(500,'Nie udało się zapisać');
 flock($lock,LOCK_UN);fclose($lock);echo json_encode(['ok'=>true,'properties'=>$over[$x['id']]]);
