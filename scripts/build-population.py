@@ -40,16 +40,27 @@ def main():
     else:
         meta=api('variables/'+str(a.variable));print('BDL variable:',meta,flush=True)
         totals={}
-        # Discover BDL IDs from the official unit hierarchy, not guessed TERYT prefixes.
-        for page in range(1,100):
-            d=api('units',level=6,**{'page-size':100,'page':page})
-            for u in d.get('results',[]):
-                uid=str(u['id']);code=uid[-7:]
-                if code not in m.items:continue
-                result=api('data/by-unit/'+uid,**{'var-id':a.variable,'year':a.year})
-                vals=[v['val'] for row in result.get('results',[]) for v in row.get('values',[]) if str(v.get('year'))==str(a.year) and v.get('val') is not None]
-                if len(vals)==1:totals[code]=int(vals[0])
-            if len(totals)==len(codes) or not d.get('results') or page*100>=d.get('totalRecords',100000):break
+        # BDL territorial IDs: 12 digits, TERYT province/county/gmina
+        # are encoded after the regional prefix. Query by variable for
+        # the relevant county parents, then match the territorial suffix.
+        def rows(d):
+            if 'results' in d: return d['results']
+            return [dict(x.get('attributes',{}),id=x['id']) for x in d.get('data',[])]
+        def match(uid):
+            uid=str(uid)
+            # BDL uses a five-digit regional prefix followed by TERYT.
+            return next((code for code in codes if uid.endswith(code) or uid.endswith(code[2:]+'0')),None)
+        for page in range(0,100):
+            d=api('data/by-variable/'+str(a.variable),**{'unit-level':6,'year':a.year,'page-size':100,'page':page})
+            batch=rows(d)
+            if page==0: print('BDL response sample:',str(batch[:1])[:1000],flush=True)
+            for u in batch:
+                code=match(u['id'])
+                if code is None:continue
+                vals=[v['val'] for v in u.get('values',[]) if str(v.get('year'))==str(a.year) and v.get('val') is not None]
+                if len(vals)==1:totals[code]=int(vals[0]);print(code,totals[code],flush=True)
+            if len(totals)==len(codes) or not batch:break
+            if (page+1)*100>=d.get('totalRecords',100000):break
         if set(codes)-totals.keys():raise RuntimeError('Missing BDL totals: '+str(set(codes)-totals.keys()))
         atomic(cache,totals)
     if set(codes)-totals.keys():raise RuntimeError('Incomplete population cache')
