@@ -15,6 +15,7 @@ OUT = ROOT / "data/walbrzych"
 
 def categories(t, road=False):
     c = []
+    if t.get("place") in ("city","town","village","hamlet","suburb","quarter","neighbourhood") and t.get("name"): c.append("place")
     if "building" in t: c.append("building")
     if road and "highway" in t: c.append("road")
     a = {"school":"school","kindergarten":"kindergarten","hospital":"hospital",
