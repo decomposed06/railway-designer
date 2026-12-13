@@ -15,6 +15,9 @@ if($method==='POST'){
  if(!is_array($x)||!is_string($x['id']??null)||!preg_match('~^(way|relation)/[0-9]+$~D',$x['id'])||!array_key_exists('residents',$x)||($x['residents']!==null&&(!is_int($x['residents'])||$x['residents']<0||$x['residents']>100000)))fail(400,'Nieprawidłowe dane');
 }
 if($method==='POST' && array_key_exists('levels',$x) && $x['levels']!==null && (!is_int($x['levels'])||$x['levels']<1||$x['levels']>80))fail(400,'Nieprawidłowa liczba kondygnacji');
+$cfg=load_json(dirname(__DIR__,2).'/config/population.json');
+$types=array_merge(array_keys($cfg['levels']),['tenement','nonresidential']);
+if($method==='POST' && isset($x['kind']) && !in_array($x['kind'],$types,true))fail(400,'Nieprawidłowy rodzaj budynku');
 if(!is_readable($d.'population.geojson'))fail(404,'Uruchom importer populacji');
 $model=load_json($d.'population.geojson');
 $p=$d.'population-overrides.json';
@@ -25,17 +28,23 @@ if($method==='POST'){
 }
 $over=is_file($p)?load_json($p):[];
 if($method==='POST'){
- if($x['residents']===null && ($x['levels']??null)===null)unset($over[$x['id']]);
- else $over[$x['id']]=['residents'=>$x['residents'],'levels'=>$x['levels']??null,'edited_by'=>$uid,'edited_at'=>gmdate('c')];
+ if($x['residents']===null && ($x['levels']??null)===null && ($x['kind']??null)===null)unset($over[$x['id']]);
+ else $over[$x['id']]=['residents'=>$x['residents'],'levels'=>$x['levels']??null,'kind'=>$x['kind']??null,'edited_by'=>$uid,'edited_at'=>gmdate('c')];
  $tmp=tempnam($d,'pop-');if(!$tmp||file_put_contents($tmp,json_encode((object)$over,JSON_PRETTY_PRINT))===false||!rename($tmp,$p))fail(500,'Nie udało się zapisać');
  flock($lock,LOCK_UN);fclose($lock);
 }
 $sum=0;$groups=[];$corrected=0;
+$baseWeights=[];
+foreach($model['features'] as $f){$v=$f['properties'];$k=$v['tags']['building']??'yes';$code=$v['municipality'];$baseWeights[$code]=($baseWeights[$code]??0)+$v['area']*$v['levels']*($cfg['weights'][$k]??1);}
+$densities=[];
+foreach($model['metadata']['municipalities'] as $m)$densities[$m['code']]=$m['population']/max(1,$baseWeights[$m['code']]??0);
 foreach($model['features'] as &$f){
- $v=&$f['properties'];$v['estimated_residents']=$v['residents'];$v['estimated_levels']=$v['levels'];$v['manual']=isset($over[$f['id']]);
+ $v=&$f['properties'];$v['estimated_residents']=$v['residents'];$v['estimated_levels']=$v['levels'];$v['estimated_kind']=$v['tags']['building']??'yes';$v['kind']=$v['estimated_kind'];$v['manual']=isset($over[$f['id']]);
  if($v['manual']){
  $o=$over[$f['id']];$v['levels']=$o['levels']??$v['levels'];
- $v['residents']=$o['residents']??(int)round($v['estimated_residents']*$v['levels']/$v['estimated_levels']);
+ $v['kind']=$o['kind']??$v['estimated_kind'];
+ $weight=$v['kind']==='nonresidential'?0:($cfg['weights'][$v['kind']]??1);
+ $v['residents']=$v['kind']==='nonresidential'?0:($o['residents']??(int)round($v['area']*$v['levels']*$weight*($densities[$v['municipality']]??0)));
  $v['manual_residents']=isset($o['residents']);$corrected++;
  }
  if($method==='POST'&&$f['id']===$x['id'])$saved=$v;
@@ -43,5 +52,5 @@ foreach($model['features'] as &$f){
 }unset($f);
 $model['metadata']['model_population']=$sum;$model['metadata']['corrected_buildings']=$corrected;
 foreach($model['metadata']['municipalities'] as &$m)$m['allocated']=$groups[$m['code']]??0;unset($m);
-if($method==='POST'){echo json_encode(['ok'=>true,'residents'=>$saved['residents'],'levels'=>$saved['levels'],'manual'=>$saved['manual'],'manual_residents'=>$saved['manual_residents']??false,'model_population'=>$sum,'corrected_buildings'=>$corrected]);exit;}
+if($method==='POST'){echo json_encode(['ok'=>true,'residents'=>$saved['residents'],'levels'=>$saved['levels'],'kind'=>$saved['kind'],'manual'=>$saved['manual'],'manual_residents'=>$saved['manual_residents']??false,'model_population'=>$sum,'corrected_buildings'=>$corrected]);exit;}
 echo json_encode($model);
