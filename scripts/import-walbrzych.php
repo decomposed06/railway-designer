@@ -4,33 +4,58 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { exit(1); }
 $dir = dirname(__DIR__).'/data/walbrzych';
 if (!is_dir($dir) && !mkdir($dir, 0775, true)) { throw new RuntimeException('Cannot create data directory'); }
-$query = <<<'OVERPASS'
-[out:json][timeout:180];
-area["boundary"="administrative"]["admin_level"="6"]["name"="Wałbrzych"]["teryt:terc"="0265011"]->.city;
-(
-  nwr["building"](area.city);
-  way["highway"](area.city);
-  nwr["amenity"~"^(school|kindergarten|hospital|clinic|doctors|university|college)$"](area.city);
-  nwr["shop"](area.city);
-  nwr["office"](area.city);
-  nwr["industrial"](area.city);
-  nwr["landuse"~"^(industrial|commercial|retail|residential)$"](area.city);
-  nwr["public_transport"](area.city);
-  nwr["highway"="bus_stop"](area.city);
-);
-out geom;
-OVERPASS;
-// Use the official TERYT identifier of the city; fail rather than silently accepting empty results.
-$endpoint = getenv('OVERPASS_URL') ?: 'https://overpass-api.de/api/interpreter';
-$ch = curl_init($endpoint);
-curl_setopt_array($ch,[CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>http_build_query(['data'=>$query]),CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>20,CURLOPT_TIMEOUT=>240,CURLOPT_USERAGENT=>'Phototrans Designer/1.0 (designer.phototrans.eu)']);
-$raw = curl_exec($ch);
-$status = curl_getinfo($ch,CURLINFO_HTTP_CODE);
-$error = curl_error($ch);
-curl_close($ch);
-if ($raw === false || $status !== 200) { throw new RuntimeException("Overpass HTTP $status: $error"); }
-$data = json_decode($raw,true,512,JSON_THROW_ON_ERROR);
-if (!empty($data['remark']) || empty($data['elements'])) { throw new RuntimeException('Incomplete or empty Overpass response: '.($data['remark'] ?? 'check administrative boundary tags')); }
+$area='area["boundary"="administrative"]["name"="Wałbrzych"]["teryt:terc"="0265011"]->.city;';
+$parts=[
+ 'buildings'=>'nwr["building"](area.city);',
+ 'roads'=>'way["highway"](area.city);',
+ 'education-health'=>'nwr["amenity"~"^(school|kindergarten|hospital|clinic|doctors|university|college)$"](area.city);',
+ 'shops'=>'nwr["shop"](area.city);',
+ 'workplaces'=>'nwr["office"](area.city);nwr["industrial"](area.city);nwr["landuse"~"^(industrial|commercial|retail|residential)$"](area.city);',
+ 'transit'=>'nwr["public_transport"](area.city);nwr["highway"="bus_stop"](area.city);'
+];
+$endpoints=getenv('OVERPASS_URL')?[getenv('OVERPASS_URL')]:['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+$refresh=in_array('--refresh',$argv,true);
+$cache=$dir.'/overpass';
+if(!is_dir($cache)&&!mkdir($cache,0775,true)) throw new RuntimeException('Cannot create cache');
+function requestOverpass(string $query,array $endpoints): array {
+    $last='';
+    for($round=0;$round<2;$round++){
+        foreach($endpoints as $endpoint){
+            fwrite(STDERR,"  $endpoint (attempt ".($round+1).")\n");
+            $ch=curl_init($endpoint);
+            curl_setopt_array($ch,[CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>http_build_query(['data'=>$query]),CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>20,CURLOPT_TIMEOUT=>240,CURLOPT_USERAGENT=>'Phototrans Designer/1.0 (designer.phototrans.eu)',CURLOPT_ENCODING=>'']);
+            $raw=curl_exec($ch);$status=curl_getinfo($ch,CURLINFO_HTTP_CODE);$error=curl_error($ch);curl_close($ch);
+            if($raw!==false && $status===200){
+                try{$d=json_decode($raw,true,512,JSON_THROW_ON_ERROR);if(isset($d['elements'])&&is_array($d['elements'])&&empty($d['remark']))return $d;$last=$d['remark']??'Invalid response';}catch(JsonException $e){$last=$e->getMessage();}
+            }else{$last="HTTP $status $error";}
+            fwrite(STDERR,"  Failed: $last\n");sleep(10);
+        }
+        if($round===0)sleep(20);
+    }
+    throw new RuntimeException("Overpass failed: $last");
+}
+$elements=[];
+foreach($parts as $name=>$body){
+    $query='[out:json][timeout:180];'.$area.'('.$body.');out geom;';
+    $path=$cache.'/'.$name.'-'.substr(hash('sha256',$query),0,12).'.json';
+    fwrite(STDERR,"Import: $name\n");
+    $d=null;
+    if(!$refresh && is_readable($path)){
+        $candidate=json_decode(file_get_contents($path),true);
+        if(isset($candidate['elements'])&&is_array($candidate['elements'])&&empty($candidate['remark'])){$d=$candidate;fwrite(STDERR,"  cache hit\n");}
+    }
+    if($d===null){
+        $d=requestOverpass($query,$endpoints);
+        if(in_array($name,['buildings','roads'],true)&&empty($d['elements']))throw new RuntimeException("Empty $name: verify OSM boundary tags");
+        $tmp=tempnam($cache,'part-');
+        if($tmp===false)throw new RuntimeException('Cannot create cache file');
+        try{if(file_put_contents($tmp,json_encode($d,JSON_THROW_ON_ERROR))===false||!rename($tmp,$path))throw new RuntimeException('Cannot save cache');}finally{if(is_file($tmp))unlink($tmp);}
+        sleep(3);
+    }
+    fwrite(STDERR,"  ".count($d['elements'])." elements\n");
+    foreach($d['elements'] as $e)$elements[$e['type'].'/'.$e['id']]=$e;
+}
+$data=['elements'=>$elements];
 $features=[];$counts=[];
 foreach ($data['elements'] as $e) {
     $t=$e['tags']??[];$categories=[];
