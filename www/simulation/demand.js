@@ -109,6 +109,41 @@ optimize.onclick=async()=>{if(!lines.length||!flows.length){status.textContent='
  const order=records.slice().sort((a,b)=>cost(b.l)-cost(a.l));for(const r of order){if(r.homes.some(i=>homeCounts[i]<=1))continue;const trial=current.filter(x=>x!==r);if(!trial.length)continue;const result=connected(trial);if(pairs.reduce((n,p,i)=>n+(baseline[i]&&!result[i]?p.n:0),0)<=allowedLoss){current=trial;for(const i of r.homes)homeCounts[i]--;removed++}if(++checked%3===0){status.textContent='Optymalizacja: '+checked+' prób, usunięto '+removed+' linii';await pause()}}
  let next=current.map(r=>r.l);status.textContent='Przeliczanie częstotliwości…';await pause();const before=original.map(l=>JSON.parse(JSON.stringify(l)));const missedBefore=frequencyPlan(before),totalTransit=pairs.reduce((n,p)=>n+p.n,0)*Number(modeShare.value)/100,missedLimit=missedBefore+Math.floor(Math.max(0,totalTransit-missedBefore)*fraction);let missedAfter=frequencyPlan(next);const excluded=records.filter(r=>!current.includes(r));let restored=0;while(missedAfter>missedLimit&&excluded.length){const batch=excluded.splice(0,Math.min(excluded.length,Math.max(1,Math.ceil(excluded.length/4))));next.push(...batch.map(r=>r.l));restored+=batch.length;status.textContent='Przywracanie połączeń: '+restored+'; pozostało '+next.length+' linii';await pause();missedAfter=frequencyPlan(next)}if(missedAfter>missedLimit)throw Error('Nie udało się zachować obsługi podróży; poprzednia sieć pozostaje bez zmian');const kmBefore=original.reduce((n,l)=>n+l.km,0),kmAfter=next.reduce((n,l)=>n+l.km,0);optimizationBackup=original;lines=next;saveNet();renderNet();status.textContent='Optymalizacja: '+original.length+' → '+next.length+' linii; '+kmBefore.toFixed(1)+' → '+kmAfter.toFixed(1)+' km tras; dodatkowe podróże bez połączenia: '+Math.max(0,missedAfter-missedBefore)+' (limit '+(missedLimit-missedBefore)+'); '+frequencyPlan.summary;
  }catch(e){status.textContent='Optymalizacja: '+e.message;console.error(e)}finally{optimize.disabled=generate.disabled=false;undoOptimize.disabled=!optimizationBackup}};
+
+const mergeLabel=make('span',' Minimalny wspólny przebieg: 70% '),mergeShare=make('input');mergeShare.type='range';mergeShare.min=20;mergeShare.max=100;mergeShare.step=5;mergeShare.value=70;mergeShare.oninput=()=>{mergeLabel.textContent=' Minimalny wspólny przebieg: '+mergeShare.value+'% '};
+const mergeButton=make('button','Scal podobne linie');
+mergeButton.onclick=async()=>{
+ if(!lines.length||!flows.length||activeEditor||optimize.disabled||generate.disabled){status.textContent='Wczytaj sieć i podróże oraz zakończ inne operacje';return}
+ mergeButton.disabled=optimize.disabled=generate.disabled=undoOptimize.disabled=true;
+ const original=lines,pause=()=>new Promise(r=>setTimeout(r,0)),clone=l=>JSON.parse(JSON.stringify(l)),point=p=>p.map(v=>Number(v).toFixed(7)).join(','),length=p=>p.slice(1).reduce((n,v,i)=>n+dist(p[i],v),0);
+ try{
+ const fraction=Number(mergeShare.value)/100,loss=Number(tolerance.value)/100;
+ const baseline=frequencyPlan(original.map(clone)),total=flows.filter(f=>key(f.a)!==key(f.b)).reduce((n,f)=>n+f.n,0)*Number(modeShare.value)/100,limit=baseline+Math.floor(Math.max(0,total-baseline)*loss);
+ let next=original.map(clone),merged=0;
+ function candidate(a,b){
+  let best=null;const A=a.path,ak=A.map(point),al=length(A);
+  for(const B of [b.path,[...b.path].reverse()]){
+   const bk=B.map(point),bl=length(B),den=Math.min(al,bl);if(!den)continue;
+   const accept=(path,shared)=>{const ratio=shared/den,km=length(path);if(ratio+1e-9<fraction||km>Math.max(60,al,bl)||km>=al+bl-1e-6)return;if(new Set(path.map(point)).size!==path.length)return;if(!best||shared>best.shared)best={path,km,shared}};
+   for(let i=0;i<ak.length;i++){if(ak[i]!==bk[0])continue;let n=0;while(i+n<ak.length&&n<bk.length&&ak[i+n]===bk[n])n++;if(n<2)continue;if(n===bk.length)accept(A,bl);else if(i+n===ak.length)accept(A.concat(B.slice(n)),length(B.slice(0,n)))}
+   for(let i=0;i<bk.length;i++){if(bk[i]!==ak[0])continue;let n=0;while(i+n<bk.length&&n<ak.length&&bk[i+n]===ak[n])n++;if(n<2)continue;if(n===ak.length)accept(B,al);else if(i+n===bk.length)accept(B.concat(A.slice(n)),length(A.slice(0,n)))}
+  }return best
+ }
+ const rejected=new Set();
+ while(true){
+  let best=null;
+  for(let i=0;i<next.length;i++){for(let j=i+1;j<next.length;j++){const a=next[i],b=next[j],id=JSON.stringify([a.name,b.name,a.path,b.path]);if(rejected.has(id))continue;const m=candidate(a,b);if(m&&(!best||m.shared>best.m.shared))best={i,j,m,id}}if(i%20===0)await pause()}
+  if(!best)break;
+  const {i,j,m,id}=best,a=next[i],b=next[j],combined={...a,path:m.path,km:m.km,interval:Math.min(a.interval,b.interval)};delete combined.waypoints;
+  const trial=next.filter((_,k)=>k!==i&&k!==j).map(clone);trial.push(combined);
+  status.textContent='Scalanie '+a.name+' + '+b.name+'; zatwierdzono '+merged;await pause();
+  const missed=frequencyPlan(trial);if(missed>limit){rejected.add(id);continue}
+  next=trial;merged++;if(lines!==original)throw Error('Sieć zmieniono podczas scalania');
+ }
+ if(merged){optimizationBackup=original;lines=next;saveNet();renderNet()}
+ const missed=frequencyPlan(next);status.textContent='Scalanie: '+original.length+' → '+next.length+' linii; połączono '+merged+' par; dodatkowe podróże bez połączenia: '+Math.max(0,missed-baseline)+' (limit '+(limit-baseline)+'); '+frequencyPlan.summary;
+ }catch(e){status.textContent='Scalanie: '+e.message;console.error(e)}finally{mergeButton.disabled=optimize.disabled=generate.disabled=false;undoOptimize.disabled=!optimizationBackup}
+};
 generate.onclick=async()=>{if(!busGraph||!flows.length){status.textContent='Najpierw wygeneruj podróże';return}const lo=Number(minKm.value),mid=Number(preferredKm.value),hi=Number(maxKm.value);if(!(lo>0&&lo<=mid&&mid<=hi)){status.textContent='Sprawdź zakres długości';return}if(lines.length&&!confirm('Zastąpić aktualny projekt?'))return;
 generate.disabled=true;const pause=()=>new Promise(r=>setTimeout(r,0));try{status.textContent='Przygotowanie generatora…';await pause();
 const pairs=new Map(),hubs=new Map();for(const f of flows){const a=key(f.a),b=key(f.b);if(a===b)continue;const k=[a,b].sort().join('|');const v=pairs.get(k)||{a:f.a,b:f.b,ak:a,bk:b,n:0};v.n+=f.n;pairs.set(k,v);for(const [k,p] of [[a,f.a],[b,f.b]]){const hub=hubs.get(k)||{p,n:0,k};hub.n+=f.n;hubs.set(k,hub)}}
