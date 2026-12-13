@@ -50,6 +50,7 @@ foreach($model['features'] as &$f){
  if($method==='POST'&&$f['id']===$x['id'])$saved=$v;
  $sum+=$v['residents'];$groups[$v['municipality']]=($groups[$v['municipality']]??0)+$v['residents'];unset($v);
 }unset($f);
+$model['metadata']['densities']=$densities;$model['metadata']['weights']=$cfg['weights'];
 $model['metadata']['model_population']=$sum;$model['metadata']['corrected_buildings']=$corrected;
 foreach($model['metadata']['municipalities'] as &$m)$m['allocated']=$groups[$m['code']]??0;unset($m);
 if($method==='POST'){echo json_encode(['ok'=>true,'residents'=>$saved['residents'],'levels'=>$saved['levels'],'kind'=>$saved['kind'],'manual'=>$saved['manual'],'manual_residents'=>$saved['manual_residents']??false,'model_population'=>$sum,'corrected_buildings'=>$corrected]);exit;}
