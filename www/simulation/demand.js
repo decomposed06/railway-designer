@@ -96,14 +96,37 @@ function demandPoints(){const p=new Map();for(const f of flows){p.set(key(f.a),f
 const matomiWalkMinutes=l=>dist(l.path[0],l.path.at(-1))*60/4.5;
 const violatesMatomi=l=>Number(l.interval)>matomiWalkMinutes(l);
 async function enforceMatomi(routes,report){
- let next=routes.slice(),removed=0;
+ let next=routes.slice(),removed=0,merged=0;
+ const maxLength=Number(maxKm.value)||40,point=p=>p.map(x=>Number(x).toFixed(7)).join(','),rank={main:0,secondary:1,peripheral:2};
+ if(!busGraph){await report('Prawo Matomiego: wczytywanie grafu drogowego');const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);busGraph=demandRoadGraph((await response.json()).features,true)}
  while(next.length){
  const bad=next.filter(violatesMatomi);if(!bad.length)break;
+ const candidates=[];
+ for(const a of bad)for(const b of next){if(a===b||a.km+b.km>maxLength)continue;
+ for(const A of [a.path,[...a.path].reverse()])for(const B of [b.path,[...b.path].reverse()]){
+ const gap=dist(A.at(-1),B[0]);if(gap>3)continue;
+ const walk=dist(A[0],B.at(-1))*60/4.5;
+ if(walk<=Math.max(matomiWalkMinutes(a),matomiWalkMinutes(b)))continue;
+ candidates.push({a,b,A,B,gap,score:walk/(1+gap)});
+ }}
+ candidates.sort((a,b)=>b.score-a.score);let accepted=false,attempt=0;
+ for(const {a,b,A,B,gap} of candidates){
+ if(++attempt%5===1)await report('Prawo Matomiego: wariant '+attempt+'/'+candidates.length+'; połączono '+merged+'; odrzucono '+removed);
+ let path;if(point(A.at(-1))===point(B[0]))path=A.concat(B.slice(1));else{const link=busGraph.route(A.at(-1),B[0]);if(!link||link.km>3||point(link.path[0])!==point(A.at(-1))||point(link.path.at(-1))!==point(B[0]))continue;path=A.concat(link.path.slice(1),B.slice(1))}
+ const km=path.slice(1).reduce((n,p,i)=>n+dist(path[i],p),0);if(km>maxLength||new Set(path.map(point)).size!==path.length)continue;
+ const keep=(rank[a.tier]??3)<=(rank[b.tier]??3)?a:b,drop=keep===a?b:a;
+ const combined={...keep,path,km,interval:Math.min(a.interval,b.interval),demand:(Number(a.demand)||0)+(Number(b.demand)||0)};delete combined.waypoints;
+ const trial=next.filter(l=>l!==a&&l!==b).map(l=>({...l}));trial.push(combined);
+ if(!preservesComponents(networkComponents(next),networkComponents(trial),new Map([[drop.name,keep.name]])))continue;
+ // Allow intermediate extensions that still violate the law, provided both terminal reach and route count improve.
+ next=trial;merged++;accepted=true;await report('Prawo Matomiego: połączono '+a.name+' + '+b.name+'; razem '+merged+' połączeń; przeliczanie potoków');frequencyPlan(next);break;
+ }
+ if(accepted)continue;
  const rejected=new Set(bad);next=next.filter(l=>!rejected.has(l));removed+=bad.length;
- await report('Pierwsze prawo Matomiego: odrzucono '+removed+' linii; pozostało '+next.length);
+ await report('Prawo Matomiego: brak dalszych połączeń; odrzucono '+removed+' linii; pozostało '+next.length);
  frequencyPlan(next);
  }
- return {routes:next,removed};
+ return {routes:next,removed,merged};
 }
 function frequencyPlan(routes){
  if(!flows.length)throw Error('Najpierw wygeneruj podróże');
@@ -260,7 +283,7 @@ const total=od.reduce((n,f)=>n+f.n,0);let direct=0;
 while(next.length<limit){let best=-1,score=0,gain=0;for(let i=0;i<candidates.length;i++){const l=candidates[i];if(!touches(l))continue;const n=l.matches.reduce((n,k)=>n+(served.has(k)?0:od[k].n),0),v=n/Math.sqrt(Math.max(1,l.km));if(v>score){best=i;score=v;gain=n}}if(best<0||gain<Math.max(1,total*.001))break;const l=candidates.splice(best,1)[0],tier=direct<total*.5?'main':'secondary';addRoute(l,tier,gain);direct+=gain;status.textContent='Budowa '+(tier==='main'?'magistrali':'linii uzupełniających')+': '+next.length;await netStage(status.textContent+' · obsłużone bezpośrednio: '+Math.round(100*direct/Math.max(1,total))+'% podróży')}
 const peripheral=[...top,...eligible].sort((a,b)=>b.n-a.n);let checked=0;await netStage('Linie peryferyjne',0,peripheral.length);for(const a of peripheral){if(++checked%10===0||checked===peripheral.length)await netStage('Linie peryferyjne · utworzone linie: '+next.length,checked,peripheral.length);if(next.length>=limit)break;if(next.some(l=>nearby(a.p,l.path)))continue;let best=null,score=-Infinity;const ends=top.filter(b=>coveredCells.has(b.k)&&dist(a.p,b.p)>.5&&dist(a.p,b.p)<=hi).sort((b,c)=>dist(a.p,b.p)-dist(a.p,c.p)).slice(0,16);if(!ends.length)ends.push(...top.filter(b=>dist(a.p,b.p)>.5&&dist(a.p,b.p)<=hi).slice(0,16));for(const b of ends){const l=busGraph.route(a.p,b.p);if(!l||l.km>hi||l.km<.5||!nearby(a.p,l.path)||!touches(l))continue;const v=Math.log1p(b.n)/Math.sqrt(l.km);if(v>score){score=v;best=l}}if(!best&&next.length){const nearest=[];for(const l of next){for(let i=0;i<l.path.length;i+=Math.max(1,Math.floor(l.path.length/30))){const p=l.path[i],d=dist(a.p,p);if(d<=hi&&d>.1)nearest.push({p,d})}const p=l.path.at(-1),d=dist(a.p,p);if(d<=hi&&d>.1)nearest.push({p,d})}nearest.sort((a,b)=>a.d-b.d);for(const q of nearest.slice(0,40)){const l=busGraph.route(a.p,q.p);if(l&&l.km<=hi&&l.km>0&&nearby(a.p,l.path)&&touches(l)){best=l;break}}}if(best)addRoute(best,'peripheral',a.n);status.textContent='Dowóz do sieci: '+next.length;await netStage('Linie peryferyjne · utworzone linie: '+next.length,checked,peripheral.length)}
 await netStage('Sprawdzanie pokrycia mieszkańców…');const coveredHomes=new Set(eligible.filter(h=>next.some(l=>nearby(h.p,l.path))).map(h=>h.k));
-status.textContent='Obliczanie częstotliwości…';await netStage(status.textContent);if(!next.length||new Set(networkComponents(next).values()).size!==1)throw Error('Nie udało się wygenerować spójnej sieci');frequencyPlan(next);const lawful=await enforceMatomi(next,netStage);if(!lawful.routes.length||new Set(networkComponents(lawful.routes).values()).size!==1)throw Error('Prawo Matomiego pozostawiło pustą lub niespójną sieć; poprzedni projekt zachowano');coveredHomes.clear();for(const h of eligible)if(lawful.routes.some(l=>nearby(h.p,l.path)))coveredHomes.add(h.k);await netStage('Zapisywanie i rysowanie sieci…');lines=lawful.routes;saveNet();renderNet();const population=eligible.reduce((n,h)=>n+h.n,0),covered=eligible.reduce((n,h)=>n+(coveredHomes.has(h.k)?h.n:0),0);status.textContent='Linie: '+lines.length+'; prawo Matomiego: odrzucono '+lawful.removed+'; mieszkańcy kwalifikujących się skupisk w zasięgu: '+covered+' / '+population+' ('+(100*covered/Math.max(1,population)).toFixed(1)+'%); nieobsłużone skupiska: '+eligible.filter(h=>!coveredHomes.has(h.k)).length+'; '+frequencyPlan.summary+(next.length>=limit?'; osiągnięto limit bezpieczeństwa':'')}catch(e){status.textContent='Błąd generowania sieci: '+e.message;console.error(e)}finally{generate.disabled=false;netProgress.hidden=netProgressText.hidden=true}};
+status.textContent='Obliczanie częstotliwości…';await netStage(status.textContent);if(!next.length||new Set(networkComponents(next).values()).size!==1)throw Error('Nie udało się wygenerować spójnej sieci');frequencyPlan(next);const lawful=await enforceMatomi(next,netStage);if(!lawful.routes.length||new Set(networkComponents(lawful.routes).values()).size!==1)throw Error('Prawo Matomiego pozostawiło pustą lub niespójną sieć; poprzedni projekt zachowano');coveredHomes.clear();for(const h of eligible)if(lawful.routes.some(l=>nearby(h.p,l.path)))coveredHomes.add(h.k);await netStage('Zapisywanie i rysowanie sieci…');lines=lawful.routes;saveNet();renderNet();const population=eligible.reduce((n,h)=>n+h.n,0),covered=eligible.reduce((n,h)=>n+(coveredHomes.has(h.k)?h.n:0),0);status.textContent='Linie: '+lines.length+'; prawo Matomiego: połączono '+lawful.merged+', odrzucono '+lawful.removed+'; mieszkańcy kwalifikujących się skupisk w zasięgu: '+covered+' / '+population+' ('+(100*covered/Math.max(1,population)).toFixed(1)+'%); nieobsłużone skupiska: '+eligible.filter(h=>!coveredHomes.has(h.k)).length+'; '+frequencyPlan.summary+(next.length>=limit?'; osiągnięto limit bezpieczeństwa':'')}catch(e){status.textContent='Błąd generowania sieci: '+e.message;console.error(e)}finally{generate.disabled=false;netProgress.hidden=netProgressText.hidden=true}};
 exportSvg.onclick=async()=>{if(!lines.length)return;exportSvg.disabled=true;try{
  const pts=lines.flatMap(l=>l.path);let xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;for(const [y,x] of pts){xmin=Math.min(xmin,x);xmax=Math.max(xmax,x);ymin=Math.min(ymin,y);ymax=Math.max(ymax,y)}
  const scale=Math.min(4050/Math.max(.0001,(xmax-xmin)*70),3150/Math.max(.0001,(ymax-ymin)*111)),xy=p=>[100+(p[1]-xmin)*70*scale,140+(ymax-p[0])*111*scale],esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
