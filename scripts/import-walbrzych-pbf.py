@@ -23,7 +23,7 @@ def categories(t, road=False):
          "clinic":"clinic","doctors":"clinic","university":"education","college":"education"}
     if t.get("amenity") in a: c.append(a[t["amenity"]])
     if "school" not in c and t.get("amenity") not in ("kindergarten", "university", "college"):
-        if t.get("building") == "school" or re.search(r"\b(?:Zespół\s+Szkół|Liceum|Technikum|Szkoła\s+Branżowa|Szkoła\s+Podstawowa|Gimnazjum)\b", t.get("name", ""), re.IGNORECASE):
+        if t.get("building") == "school" or re.search(r"\b(?:Zespół\s+Szkół|Zespół\s+Szkolno[-– ]Przedszkolny|Liceum|Technikum|Szkoła\s+Branżowa|Szkoła\s+Podstawowa|Gimnazjum)\b", t.get("name", ""), re.IGNORECASE):
             c.append("school")
     if "shop" in t or t.get("building") == "mall": c.append("shop")
     if "office" in t or "industrial" in t or t.get("landuse") in ("industrial","commercial","retail"): c.append("workplace")
