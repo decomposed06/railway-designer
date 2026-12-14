@@ -188,7 +188,7 @@ function showLineDiagnostics(line){
 }
 let cancelAssignment=null;
 const cancelAssignmentButton=document.createElement('button');cancelAssignmentButton.textContent='Przerwij przypisywanie podróży';cancelAssignmentButton.hidden=true;progressDock.append(cancelAssignmentButton);cancelAssignmentButton.onclick=()=>cancelAssignment?.();
-let assignmentGeometryCache=null;
+const assignmentProfile=document.createElement('details');const assignmentProfileTitle=document.createElement('summary');assignmentProfileTitle.textContent='Profiler ostatniej iteracji';assignmentProfile.append(assignmentProfileTitle);const assignmentProfileBody=document.createElement('div');assignmentProfile.append(assignmentProfileBody);progressDock.append(assignmentProfile);let assignmentGeometryCache=null;
 async function assignInWorker(plans,flows,share,tick){
  const groups=new Map();for(const f of flows){const k=key(f.a);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(f)}
  const count=Math.max(1,Math.min(8,(navigator.hardwareConcurrency||4)-1,groups.size));
@@ -199,14 +199,14 @@ async function assignInWorker(plans,flows,share,tick){
  try{
  const signature=JSON.stringify(plans.map(p=>p.l.path));
  if(!assignmentGeometryCache||assignmentGeometryCache.signature!==signature){
- const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=2');workers.push(w);cancelAssignment=()=>reject(Error('Przerwano budowę grafu'));w.onerror=e=>reject(Error(e.message||'Błąd grafu'));w.onmessage=({data:d})=>{if(d.error)reject(Error(d.error));else if(d.done){w.terminate();resolve(d.geometry)}else if(d.progress)Promise.resolve(tick(d.label,d.n,d.total)).catch(reject)};w.postMessage({plans,buildOnly:true})});
+ const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=3');workers.push(w);cancelAssignment=()=>reject(Error('Przerwano budowę grafu'));w.onerror=e=>reject(Error(e.message||'Błąd grafu'));w.onmessage=({data:d})=>{if(d.error)reject(Error(d.error));else if(d.done){w.terminate();resolve(d.geometry)}else if(d.progress)Promise.resolve(tick(d.label,d.n,d.total)).catch(reject)};w.postMessage({plans,buildOnly:true})});
  assignmentGeometryCache={signature,geometry};
  }
  const results=await new Promise((resolve,reject)=>{
  cancelAssignment=()=>{cancelled=true;reject(Error('Przerwano przypisywanie podróży'))};
  const results=new Array(count);let finished=0,started=0;
  for(let i=0;i<count;i++){
- const w=new Worker('/simulation/assignment-worker.js?v=2');workers.push(w);
+ const w=new Worker('/simulation/assignment-worker.js?v=3');workers.push(w);
  w.onerror=e=>reject(Error(e.message||'Błąd workera'));
  w.onmessage=({data:d})=>{if(cancelled)return;if(d.error){reject(Error(d.error));return}
  if(d.done){results[i]=d;progress[i]={label:'Przypisywanie podróży',n:sizes[i],total:sizes[i]};if(++finished===count)resolve(results);return}
@@ -214,7 +214,7 @@ async function assignInWorker(plans,flows,share,tick){
  w.postMessage({plans,flows:chunks[i],share,geometry:assignmentGeometryCache.geometry});
  }
  });
- const merged=results[0];for(const part of results.slice(1)){merged.direct+=part.direct;merged.changed+=part.changed;merged.unserved+=part.unserved;for(let i=0;i<plans.length;i++){const p=merged.plans[i],q=part.plans[i];p.dailyBoardings+=q.dailyBoardings;for(let j=0;j<p.loads.length;j++)for(let k=0;k<p.loads[j].length;k++)p.loads[j][k]+=q.loads[j][k];const d=p.diag,e=q.diag;d.direct+=e.direct;d.transfer+=e.transfer;for(const [k,n] of Object.entries(e.purposes))d.purposes[k]=(d.purposes[k]||0)+n;for(const [k,v] of e.od){if(d.od.has(k))d.od.get(k).n+=v.n;else d.od.set(k,v)}for(const [k,n] of e.jobs)d.jobs.set(k,(d.jobs.get(k)||0)+n)}}
+ const profile={};for(const part of results)for(const [k,v] of Object.entries(part.profile||{}))profile[k]=(profile[k]||0)+v;profile.graphEdges=assignmentGeometryCache.geometry.reduce((n,a)=>n+a.length/4,0);profile.records=flows.length;profile.workers=count;console.table(profile);const report=document.createElement('pre');report.style.whiteSpace='pre-wrap';report.textContent='Profiler przypisania (suma czasów workerów)\n'+Object.entries(profile).map(([k,v])=>k+': '+Math.round(v)).join('\n');assignmentProfileBody.replaceChildren(report);const merged=results[0];for(const part of results.slice(1)){merged.direct+=part.direct;merged.changed+=part.changed;merged.unserved+=part.unserved;for(let i=0;i<plans.length;i++){const p=merged.plans[i],q=part.plans[i];p.dailyBoardings+=q.dailyBoardings;for(let j=0;j<p.loads.length;j++)for(let k=0;k<p.loads[j].length;k++)p.loads[j][k]+=q.loads[j][k];const d=p.diag,e=q.diag;d.direct+=e.direct;d.transfer+=e.transfer;for(const [k,n] of Object.entries(e.purposes))d.purposes[k]=(d.purposes[k]||0)+n;for(const [k,v] of e.od){if(d.od.has(k))d.od.get(k).n+=v.n;else d.od.set(k,v)}for(const [k,n] of e.jobs)d.jobs.set(k,(d.jobs.get(k)||0)+n)}}
  return merged;
  }finally{cancelled=true;for(const w of workers)w.terminate();cancelAssignment=null;cancelAssignmentButton.hidden=true}
 }
