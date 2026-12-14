@@ -123,10 +123,15 @@ function accessModel(){
  return p=>{const k=p.join(',');if(cache.has(k))return cache.get(k);const [x,y]=cell(p);let n=0;for(let i=-5;i<=5;i++)for(let j=-5;j<=5;j++){const h=bins.get([x+i,y+j].join(','));if(h&&dist(p,h.p)<=.5)n+=h.n}const v=Math.max(min,max/(1+Math.pow(n/scale,.9)));cache.set(k,v);return v};
 }
 // Stops are stored as ordered path vertex indices; regenerate after geometry changes.
+let stopDemandSource=null,stopDemandBins=new Map(),automaticStops=new WeakMap();
 function lineStops(l){
  const path=l.path;if(path.length<2)return [0];
  if(Array.isArray(l.stops)&&l.stops.length>=2&&l.stops[0]===0&&l.stops.at(-1)===path.length-1&&l.stops.every((i,j)=>Number.isInteger(i)&&i>=0&&i<path.length&&(!j||i>l.stops[j-1])))return l.stops;
- const reach=accessModel(),out=[0];let km=0;for(let i=1;i<path.length-1;i++){km+=dist(path[i-1],path[i]);const spacing=Math.max(.35,Math.min(.9,reach(path[i])));if(km>=spacing){out.push(i);km=0}}out.push(path.length-1);return out;
+ if(stopDemandSource!==flows){stopDemandSource=flows;stopDemandBins=new Map();automaticStops=new WeakMap();for(const f of flows){for(const p of [f.a,f.b]){const k=key(p);stopDemandBins.set(k,(stopDemandBins.get(k)||0)+Math.max(0,Number(f.n)||0))}}}
+ const sig=[access.value,minAccess.value,densityScale.value].join('|'),cached=automaticStops.get(path);if(cached?.sig===sig)return cached.out;
+ const reach=accessModel(),km=[0],scores=[];for(let i=1;i<path.length;i++)km.push(km[i-1]+dist(path[i-1],path[i]));
+ for(const p of path){const [x,y]=cell(p);let score=0;for(let dx=-3;dx<=3;dx++)for(let dy=-3;dy<=3;dy++){const n=stopDemandBins.get([x+dx,y+dy].join(','))||0;score+=n/(1+dx*dx+dy*dy)}scores.push(score)}
+ const out=[0];let last=0;while(last<path.length-1){const spacing=Math.max(.35,Math.min(.9,reach(path[last])));if(km.at(-1)-km[last]<=spacing*1.25)break;let best=-1,value=-Infinity;for(let i=last+1;i<path.length-1;i++){const gap=km[i]-km[last];if(gap>spacing*1.3&&best>=0)break;if(gap<spacing*.65)continue;if(km.at(-1)-km[i]<spacing*.45)break;const v=Math.log1p(scores[i])-2*Math.abs(gap-spacing)/spacing;if(v>value){best=i;value=v}}if(best<0)break;out.push(best);last=best}out.push(path.length-1);automaticStops.set(path,{sig,out});return out;
 }
 function stopAccessCells(l,reach,points){
  const result=new Map();for(const i of lineStops(l)){const p=l.path[i],[x,y]=cell(p),range=Math.ceil(Math.max(.2,Number(access.value)/1000||1)*10);for(let dx=-range;dx<=range;dx++)for(let dy=-range;dy<=range;dy++){const k=[x+dx,y+dy].join(','),a=points.get(k);if(!a)continue;const d=dist(a,p);if(d<=reach(a)&&(!result.has(k)||d<result.get(k).d))result.set(k,{i,d})}}return new Map([...result].map(([k,v])=>[k,v.i]));
