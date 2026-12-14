@@ -189,15 +189,28 @@ function showLineDiagnostics(line){
 let cancelAssignment=null;
 const cancelAssignmentButton=document.createElement('button');cancelAssignmentButton.textContent='Przerwij przypisywanie podróży';cancelAssignmentButton.hidden=true;progressDock.append(cancelAssignmentButton);cancelAssignmentButton.onclick=()=>cancelAssignment?.();
 async function assignInWorker(plans,flows,share,tick){
- const worker=new Worker('/simulation/assignment-worker.js?v=1');
+ const groups=new Map();for(const f of flows){const k=key(f.a);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(f)}
+ const count=Math.max(1,Math.min(8,(navigator.hardwareConcurrency||4)-1,groups.size));
+ const chunks=Array.from({length:count},()=>[]);const sizes=new Array(count).fill(0);
+ for(const g of [...groups.values()].sort((a,b)=>b.length-a.length)){const i=sizes.indexOf(Math.min(...sizes));for(const f of g)chunks[i].push(f);sizes[i]+=g.length}
+ const workers=[],progress=chunks.map(()=>({n:0,total:0,label:''}));let cancelled=false;
  cancelAssignmentButton.hidden=false;
- try{return await new Promise((resolve,reject)=>{
- cancelAssignment=()=>reject(Error('Przerwano przypisywanie podróży'));
- worker.onerror=e=>reject(Error(e.message||'Błąd workera'));
- let stage='',started=0,base=0;
- worker.onmessage=({data:d})=>{if(d.error){reject(Error(d.error));return}if(d.done){resolve(d);return}if(d.progress){if(stage!==d.label){stage=d.label;started=performance.now();base=d.n}const sec=(performance.now()-started)/1000,rate=sec>0?(d.n-base)/sec:0;const extra=rate>0?' · '+Math.round(rate)+' /s · ETA '+Math.ceil((d.total-d.n)/rate/60)+' min':'';Promise.resolve(tick(d.label+extra,d.n,d.total)).catch(reject)}};
- worker.postMessage({plans,flows,share});
- })}finally{worker.terminate();cancelAssignment=null;cancelAssignmentButton.hidden=true}
+ try{
+ const results=await new Promise((resolve,reject)=>{
+ cancelAssignment=()=>{cancelled=true;reject(Error('Przerwano przypisywanie podróży'))};
+ const results=new Array(count);let finished=0,started=0;
+ for(let i=0;i<count;i++){
+ const w=new Worker('/simulation/assignment-worker.js?v=1');workers.push(w);
+ w.onerror=e=>reject(Error(e.message||'Błąd workera'));
+ w.onmessage=({data:d})=>{if(cancelled)return;if(d.error){reject(Error(d.error));return}
+ if(d.done){results[i]=d;progress[i]={label:'Przypisywanie podróży',n:sizes[i],total:sizes[i]};if(++finished===count)resolve(results);return}
+ if(d.progress){progress[i]=d;const assigning=progress.some(p=>p.label==='Przypisywanie podróży');const label=assigning?'Przypisywanie podróży':'Węzły przesiadkowe';const n=progress.reduce((v,p)=>v+(p.label===label?p.n:0),0),total=assigning?flows.length:progress.reduce((v,p)=>v+(p.total||0),0);if(assigning&&!started)started=performance.now();const sec=started?(performance.now()-started)/1000:0,rate=sec>1?n/sec:0;const extra=rate>0?' · '+Math.round(rate)+' /s · ETA '+Math.ceil((total-n)/rate/60)+' min':'';Promise.resolve(tick(label+' · '+count+' wątków'+extra,n,total)).catch(reject)}};
+ w.postMessage({plans,flows:chunks[i],share});
+ }
+ });
+ const merged=results[0];for(const part of results.slice(1)){merged.direct+=part.direct;merged.changed+=part.changed;merged.unserved+=part.unserved;for(let i=0;i<plans.length;i++){const p=merged.plans[i],q=part.plans[i];p.dailyBoardings+=q.dailyBoardings;for(let j=0;j<p.loads.length;j++)for(let k=0;k<p.loads[j].length;k++)p.loads[j][k]+=q.loads[j][k];const d=p.diag,e=q.diag;d.direct+=e.direct;d.transfer+=e.transfer;for(const [k,n] of Object.entries(e.purposes))d.purposes[k]=(d.purposes[k]||0)+n;for(const [k,v] of e.od){if(d.od.has(k))d.od.get(k).n+=v.n;else d.od.set(k,v)}for(const [k,n] of e.jobs)d.jobs.set(k,(d.jobs.get(k)||0)+n)}}
+ return merged;
+ }finally{cancelled=true;for(const w of workers)w.terminate();cancelAssignment=null;cancelAssignmentButton.hidden=true}
 }
 async function frequencyPlan(routes,iterationLabel='',fixedFleet=false){
  if(!flows.length)throw Error('Najpierw wygeneruj podróże');
