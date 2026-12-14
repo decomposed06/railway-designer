@@ -11,7 +11,7 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  let done=0;for(const source of stops.values()){const connect=(target,d)=>{if(d>.375)return;for(const [p,i] of source.entries)for(const [q,j] of target.entries)if(p!==q)edges[p].push(i,q,j,d*60/4.5)};connect(source,0);if(source.n>=0){const distances=new Map([[source.n,source.d]]),queue=[[source.d,source.n]];while(queue.length){queue.sort((a,b)=>b[0]-a[0]);const [d,u]=queue.pop();if(d!==distances.get(u)||d>.375)continue;for(const target of atNode.get(u)||[])if(target!==source)connect(target,d+target.d);for(const [v,w] of nodes[u].adj){const z=d+w;if(z<=.375&&z<(distances.get(v)??Infinity)){distances.set(v,z);queue.push([z,v])}}}}if(++done%100===0||done===stops.size)await tick('Piesze węzły przesiadkowe',done,stops.size)}
  const packed=edges.map(e=>{const buffer=typeof SharedArrayBuffer==='function'?new SharedArrayBuffer(e.length*8):new ArrayBuffer(e.length*8);const a=new Float64Array(buffer);a.set(e);return a});self.postMessage({done:true,geometry:packed});return
  }
- const ids=new Map(plans.map((p,i)=>[p,i])),wait=plans.map(p=>Math.max(1,Number(p.l.interval)||30)/2);
+ const edgesByStop=geometry.map(edges=>{const m=new Map();for(let z=0;z<edges.length;z+=4){const i=edges[z];if(!m.has(i))m.set(i,[]);m.get(i).push(z)}return m});const ids=new Map(plans.map((p,i)=>[p,i])),wait=plans.map(p=>Math.max(1,Number(p.l.interval)||30)/2);
  const profile={origins:0,od:0,hits:0,scanMs:0,edgeMs:0,lookupMs:0,loadMs:0,edges:0,vertices:0};let unserved=0,changed=0,direct=0,lastOrigin=null,layers=[],cache=new Map();
  function choose(a,b){
  if(a!==lastOrigin){profile.origins++;lastOrigin=a;cache.clear();layers=[];let states=new Map();
@@ -23,7 +23,7 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  for(const j of line.stops){if(best)at[j]=best;const e=entries.get(j);if(e&&(!best||e.v-km[j]*2.4<best.v-km[best.i]*2.4))best=e}
  best=null;for(let k=line.stops.length-1;k>=0;k--){const j=line.stops[k],x=at[j];if(best&&(!x||best.v+(km[best.i]-km[j])*2.4<x.v+(km[j]-km[x.i])*2.4))at[j]=best;const e=entries.get(j);if(e&&(!best||e.v+km[j]*2.4<best.v+km[best.i]*2.4))best=e}
  profile.scanMs+=performance.now()-scanStart;arrivals.set(p,at);if(depth===3)continue;
- const edgeStart=performance.now();const edges=geometry[p];profile.edges+=edges.length/4;for(let z=0;z<edges.length;z+=4){const i=edges[z],q=edges[z+1],j=edges[z+2],e=at[i];if(!e)continue;const v=e.v+Math.abs(km[i]-km[e.i])*2.4+edges[z+3]+wait[q];put(next,q,j,v,[...e.legs,[line,e.i,i]])}
+ const edgeStart=performance.now();const edges=geometry[p];for(const [i,offsets] of edgesByStop[p]){const e=at[i];if(!e)continue;const base=e.v+Math.abs(km[i]-km[e.i])*2.4;profile.edges+=offsets.length;for(const z of offsets){const q=edges[z+1],j=edges[z+2],v=base+edges[z+3]+wait[q];const existing=next.get(q)?.get(j);if(existing&&existing.v<=v)continue;put(next,q,j,v,[...e.legs,[line,e.i,i]])}}
  profile.edgeMs+=performance.now()-edgeStart;}layers.push(arrivals);states=next;
  }}
  if(cache.has(b)){profile.hits++;return cache.get(b)}profile.od++;const lookupStart=performance.now();let best=null,cost=Infinity;
