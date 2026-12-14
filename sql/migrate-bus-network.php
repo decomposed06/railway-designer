@@ -11,7 +11,7 @@ function query($db,string $sql) {
 }
 try {
     $row=pg_fetch_assoc(query($db,'SELECT current_database() AS db, current_user AS role'));
-    if ($row['db']!=='transport') throw new RuntimeException('Nieprawidłowa baza: '.$row['db']);
+    if (!in_array($row['db'],['transport','transport_main'],true)) throw new RuntimeException('Nieprawidłowa baza: '.$row['db']);
     $role=$argv[1]??$row['role'];
     $quoted=pg_escape_identifier($db,$role);
     $sql=file_get_contents(__DIR__.'/bus-network.sql');
@@ -22,7 +22,7 @@ try {
     query($db,'GRANT USAGE ON SCHEMA designer TO '.$quoted);
     query($db,'GRANT SELECT, INSERT ON TABLE designer.bus_network_versions TO '.$quoted);
     query($db,'COMMIT');
-    echo "Migracja zakończona. Baza: transport; rola aplikacji: ".$role."\n";
+    echo "Migracja zakończona. Baza: ".$row['db']."; rola aplikacji: ".$role."\n";
 } catch (Throwable $e) {
     @pg_query($db,'ROLLBACK');
     fwrite(STDERR,"Migracja nie powiodła się: ".$e->getMessage()."\n");
