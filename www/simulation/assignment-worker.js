@@ -2,7 +2,7 @@ const key=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)].join(',');function dis
 self.onmessage=async({data:{plans,flows,share,geometry,buildOnly}})=>{try{const started=performance.now();const tick=async(label,n,total)=>{const elapsed=(performance.now()-started)/1000;self.postMessage({progress:true,label,n,total,elapsed})};
  const byCell=new Map();for(const p of plans){p.km=[0];for(let i=1;i<p.l.path.length;i++)p.km.push(p.km[i-1]+dist(p.l.path[i-1],p.l.path[i]));for(const [k,i] of p.cells){if(!byCell.has(k))byCell.set(k,[]);byCell.get(k).push({p,i})}}
  if(buildOnly){
- const bins=new Map(),edges=plans.map(()=>[]);for(let p=0;p<plans.length;p++){const l=plans[p];let last=-Infinity;for(let i=0;i<l.km.length;i++){if(i!==l.km.length-1&&l.km[i]-last<.1)continue;last=l.km[i];const k=key(l.l.path[i]);if(!bins.has(k))bins.set(k,[]);bins.get(k).push([p,i])}}
+ const bins=new Map(),edges=plans.map(()=>[]);for(let p=0;p<plans.length;p++){const l=plans[p];for(const i of l.stops){const k=key(l.l.path[i]);if(!bins.has(k))bins.set(k,[]);bins.get(k).push([p,i])}}
  let done=0;for(const [k,entries] of bins){const [x,y]=k.split(',').map(Number);for(let dx=-3;dx<=3;dx++)for(let dy=-3;dy<=3;dy++)for(const [q,j] of bins.get([x+dx,y+dy].join(','))||[])for(const [p,i] of entries){if(p===q)continue;const distance=dist(plans[p].l.path[i],plans[q].l.path[j]);if(distance<=.3)edges[p].push(i,q,j,distance*60/4.5)}if(++done%100===0||done===bins.size)await tick('Węzły przesiadkowe',done,bins.size)}
  const packed=edges.map(e=>{const buffer=typeof SharedArrayBuffer==='function'?new SharedArrayBuffer(e.length*8):new ArrayBuffer(e.length*8);const a=new Float64Array(buffer);a.set(e);return a});self.postMessage({done:true,geometry:packed});return
  }
