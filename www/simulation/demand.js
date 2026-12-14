@@ -167,7 +167,7 @@ function baseLineStops(l){
  const sig=[access.value,minAccess.value,densityScale.value].join('|'),cached=automaticStops.get(path);if(cached?.sig===sig)return cached.out;
  const reach=accessModel(),km=[0],scores=[];for(let i=1;i<path.length;i++)km.push(km[i-1]+dist(path[i-1],path[i]));
  for(const p of path){const [x,y]=cell(p);let score=0;for(let dx=-3;dx<=3;dx++)for(let dy=-3;dy<=3;dy++){const n=stopDemandBins.get([x+dx,y+dy].join(','))||0;score+=n/(1+dx*dx+dy*dy)}scores.push(score)}
- const out=[0];let last=0;while(last<path.length-1){const spacing=Math.max(.35,Math.min(.9,reach(path[last])));if(km.at(-1)-km[last]<=spacing*1.25)break;let best=-1,value=-Infinity;for(let i=last+1;i<path.length-1;i++){const gap=km[i]-km[last];if(gap>spacing*1.3&&best>=0)break;if(gap<spacing*.65)continue;if(km.at(-1)-km[i]<spacing*.45)break;const v=Math.log1p(scores[i])-2*Math.abs(gap-spacing)/spacing;if(v>value){best=i;value=v}}if(best<0)break;out.push(best);last=best}out.push(path.length-1);automaticStops.set(path,{sig,out});return out;
+ const out=[0];let last=0;while(last<path.length-1){const spacing=Math.max(.35,Math.min(.9,reach(path[last])));if(km.at(-1)-km[last]<=spacing*1.25)break;let best=-1,value=-Infinity;for(let i=last+1;i<path.length-1;i++){const gap=km[i]-km[last];if(gap>spacing*1.3&&best>=0)break;if(gap<spacing*.65)continue;if(km.at(-1)-km[i]<spacing*.45)break;if(scores[i]<5)continue;const v=Math.log1p(scores[i])-2*Math.abs(gap-spacing)/spacing;if(v>value){best=i;value=v}}if(best<0)break;out.push(best);last=best}out.push(path.length-1);automaticStops.set(path,{sig,out});return out;
 }
 const stopKey=p=>p.map(x=>x.toFixed(5)).join(',');
 let sharedStopIndex=new WeakMap();
