@@ -1,0 +1,28 @@
+<?php
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+$d=dirname(__DIR__,2).'/data/walbrzych/';
+$p=$d.'manual-generators.json';
+function mgfail($status,$msg){http_response_code($status);echo json_encode(['error'=>$msg]);exit;}
+function mgread($p){$v=is_file($p)?json_decode(file_get_contents($p),true):[];if(!is_array($v))mgfail(500,'Uszkodzony plik generatorów');return $v;}
+if($_SERVER['REQUEST_METHOD']==='GET'){echo json_encode(array_values(mgread($p)));exit;}
+if($_SERVER['REQUEST_METHOD']!=='POST')mgfail(405,'Method not allowed');
+require dirname(__DIR__).'/auth-session.php';
+if(!designer_uid()||empty($_SESSION['csrf'])||!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))mgfail(403,'Zaloguj się ponownie');
+session_write_close();
+$x=json_decode(file_get_contents('php://input'),true);
+if(!is_array($x))mgfail(400,'Nieprawidłowe dane');
+$id=$x['id']??bin2hex(random_bytes(16));
+if(!is_string($id)||!preg_match('/^[a-f0-9]{32}$/D',$id))mgfail(400,'Nieprawidłowe ID');
+$lock=fopen($d.'manual-generators.lock','c');if(!$lock||!flock($lock,LOCK_EX))mgfail(500,'Brak dostępu do zapisu');
+$v=mgread($p);
+if(($x['delete']??false)===true){unset($v[$id]);}else{
+$name=$x['name']??null;$kind=$x['kind']??null;$lat=$x['lat']??null;$lon=$x['lon']??null;
+if(!is_string($name)||trim($name)===''||strlen($name)>300||!in_array($kind,['children_home','care_home','boarding','care','other'],true)||!is_numeric($lat)||!is_numeric($lon)||$lat<49||$lat>52||$lon<14||$lon>19)mgfail(400,'Nieprawidłowy obiekt');
+foreach(['residents','employees'] as $k)if(!is_int($x[$k]??null)||$x[$k]<0||$x[$k]>100000)mgfail(400,'Nieprawidłowa liczba osób');
+$shifts=$x['shifts']??null;if(!is_array($shifts)||!count($shifts)||count($shifts)>24)mgfail(400,'Nieprawidłowe zmiany');
+foreach($shifts as $z)if(!is_string($z)||!preg_match('/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/D',$z))mgfail(400,'Nieprawidłowa godzina');
+$v[$id]=['id'=>$id,'name'=>trim($name),'kind'=>$kind,'lat'=>(float)$lat,'lon'=>(float)$lon,'residents'=>$x['residents'],'employees'=>$x['employees'],'shifts'=>array_values(array_unique($shifts))];
+}
+$tmp=tempnam($d,'generator-');if(!$tmp||file_put_contents($tmp,json_encode($v,JSON_UNESCAPED_UNICODE|JSON_PRETTY_PRINT))===false||!rename($tmp,$p))mgfail(500,'Błąd zapisu');
+flock($lock,LOCK_UN);fclose($lock);echo json_encode(array_values($v));
