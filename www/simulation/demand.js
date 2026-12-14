@@ -86,7 +86,19 @@ const fleetTypes={mini:{label:'Minibus',capacity:30,cost:.65},solo:{label:'Solo'
 function fleetCount(l){return Math.ceil((2*l.km/25*60+10)/Math.max(1,Number(l.interval)||30))}
 function summarizeFleet(routes){const groups=Object.fromEntries([...Object.entries(fleetTypes).map(([k,t])=>[k,{label:t.label,capacity:t.capacity,lines:0,buses:0}]),['unknown',{label:'Nieokreślony',capacity:null,lines:0,buses:0}]]);for(const l of routes){const g=groups[l.vehicleType]||groups.unknown;g.lines++;g.buses+=fleetCount(l)}return {totalBuses:Object.values(groups).reduce((n,g)=>n+g.buses,0),byType:groups}}
 const fleetSummary=make('div');make('span',' Tabor: 30 / 80 / 120 osób');const fleetCost=make('input');fleetCost.type='number';fleetCost.min=0;fleetCost.step=.01;fleetCost.value=1;make('span',' Waga kosztu taboru');
-function fleetChoice(l,peak){const intervals=[640,320,160,120,90,60,30,20,15,12,10,7.5,6,5,4,3,2,1],cycle=2*l.km/25*60+10,choices=[];for(const [type,t] of Object.entries(fleetTypes)){if(l.vehicleMode&&l.vehicleMode!=='auto'&&l.vehicleMode!==type)continue;const cap=t.capacity*Number(occupancy.value)/100;const feasible=intervals.filter(v=>60/v*cap>=peak);const lawful=feasible.filter(v=>v<=matomiWalkMinutes(l));for(const interval of (lawful.length?lawful:feasible.length?feasible:[1])){const buses=Math.ceil(cycle/interval),cost=buses*t.cost;choices.push({type,interval,buses,score:cost*(Number(fleetCost.value)||0)+peak*interval/120,lawful:interval<=matomiWalkMinutes(l),adequate:60/interval*cap>=peak})}}choices.sort((a,b)=>Number(b.adequate)-Number(a.adequate)||Number(b.lawful)-Number(a.lawful)||a.score-b.score);return choices[0]}
+function fleetChoice(l,peak){
+ const intervals=[640,320,160,120,90,60,45,40,30,20,15,12,10,7.5,6,5,4,3,2,1],cycle=2*l.km/25*60+10,choices=[],walk=matomiWalkMinutes(l),weight=Math.max(0,Number(fleetCost.value)||0);
+ for(const [type,t] of Object.entries(fleetTypes)){
+ if(l.vehicleMode&&l.vehicleMode!=='auto'&&l.vehicleMode!==type)continue;
+ const cap=t.capacity*Number(occupancy.value)/100;
+ for(const interval of intervals){const buses=Math.ceil(cycle/interval),capacity=60/interval*cap,adequate=capacity>=peak;
+ // Relative hourly driver cost plus vehicle availability and distance-related operating cost.
+ const cost=buses*(1+.25*t.cost)+(2*l.km*60/interval)*t.cost/25;
+ choices.push({type,interval,buses,cost,capacity,score:cost*(1+weight),lawful:interval<=walk,adequate});
+ }}
+ choices.sort((a,b)=>Number(b.adequate)-Number(a.adequate)||(!a.adequate&&!b.adequate?b.capacity-a.capacity:0)||Number(b.lawful)-Number(a.lawful)||a.score-b.score||a.buses-b.buses||a.interval-b.interval);
+ return choices[0];
+}
 
 const occupancy=make('input');occupancy.type='number';occupancy.min=1;occupancy.max=100;occupancy.value=75;make('span',' Docelowe napełnienie (%)');
 const recalcFreq=make('button','Przelicz zapotrzebowanie i tabor całej sieci');
