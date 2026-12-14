@@ -93,7 +93,7 @@ function fleetChoice(l,peak){
  for(const [type,t] of Object.entries(fleetTypes)){
  if(l.vehicleMode&&l.vehicleMode!=='auto'&&l.vehicleMode!==type)continue;
  const cap=t.capacity*Number(occupancy.value)/100;
- for(const interval of intervals){const buses=Math.ceil(cycle/interval),capacity=60/interval*cap,adequate=capacity>=peak;
+ for(const interval of intervals){if(type==='articulated'&&interval>30&&(!l.vehicleMode||l.vehicleMode==='auto'))continue;const buses=Math.ceil(cycle/interval),capacity=60/interval*cap,adequate=capacity>=peak;
  // Relative hourly driver cost plus vehicle availability and distance-related operating cost.
  const cost=buses*(1+.25*t.cost)+(2*l.km*60/interval)*t.cost/25;
  choices.push({type,interval,buses,cost,capacity,score:cost*(1+weight),lawful:interval<=walk,adequate});
