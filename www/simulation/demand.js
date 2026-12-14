@@ -211,7 +211,7 @@ async function frequencyPlan(routes,iterationLabel='',fixedFleet=false){
  if(j!==undefined&&i!==j){const v=state.v+ride(p,i,j);if(v<cost){cost=v;best=[...state.legs,[p,i,j]]}}
  if(depth===3)continue;
  for(const [q,pairs] of transfers.get(p)||[]){if(state.legs.some(l=>l[0]===q))continue;
- for(const [u,w] of pairs){if(u===i)continue;const v=state.v+ride(p,i,u)+8+dist(p.l.path[u],q.l.path[w])*60/4.5+wait(q);if(v<cost)put(next,q,w,v,[...state.legs,[p,i,u]])}}
+ for(const [u,w] of pairs){if(u===i)continue;const v=state.v+ride(p,i,u)+dist(p.l.path[u],q.l.path[w])*60/4.5+wait(q);if(v<cost)put(next,q,w,v,[...state.legs,[p,i,u]])}}
  }
  states=next;
  }
