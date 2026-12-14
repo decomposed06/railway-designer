@@ -8,7 +8,7 @@ $area='area["boundary"="administrative"]["name"="Wałbrzych"]["teryt:terc"="0265
 $parts=[
  'buildings'=>'nwr["building"](area.city);',
  'roads'=>'way["highway"](area.city);',
- 'education-health'=>'nwr["amenity"~"^(school|kindergarten|hospital|clinic|doctors|university|college)$"](area.city);',
+ 'education-health'=>'nwr["amenity"~"^(school|kindergarten|hospital|clinic|doctors|university|college)$"](area.city);nwr["building"="school"](area.city);nwr["name"~"^Zespół Szkół",i](area.city);',
  'shops'=>'nwr["shop"](area.city);',
  'workplaces'=>'nwr["office"](area.city);nwr["industrial"](area.city);nwr["landuse"~"^(industrial|commercial|retail|residential)$"](area.city);',
  'transit'=>'nwr["public_transport"](area.city);nwr["highway"="bus_stop"](area.city);'
@@ -86,6 +86,7 @@ foreach ($data['elements'] as $e) {
     $amenity=$t['amenity']??'';
     $map=['school'=>'school','kindergarten'=>'kindergarten','hospital'=>'hospital','clinic'=>'clinic','doctors'=>'clinic','university'=>'education','college'=>'education'];
     if(isset($map[$amenity])) $categories[]=$map[$amenity];
+    if(!in_array('school',$categories,true)&&!in_array($amenity,['kindergarten','university','college'],true)&&(($t['building']??'')==='school'||preg_match('/^Zespół\s+Szkół\b/iu',$t['name']??''))) $categories[]='school';
     if(isset($t['shop'])) $categories[]='shop';
     if(isset($t['office'])||isset($t['industrial'])||in_array($t['landuse']??'',['industrial','commercial','retail'],true)) $categories[]='workplace';
     if(isset($t['public_transport'])||($t['highway']??'')==='bus_stop') $categories[]='transit';
