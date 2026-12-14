@@ -21,6 +21,7 @@ try {
     query($db,$sql);
     query($db,'GRANT USAGE ON SCHEMA designer TO '.$quoted);
     query($db,'GRANT SELECT, INSERT ON TABLE designer.bus_network_versions TO '.$quoted);
+    query($db,'GRANT SELECT, INSERT, UPDATE ON TABLE designer.bus_simulation_state TO '.$quoted);
     query($db,'COMMIT');
     echo "Migracja zakończona. Baza: ".$row['db']."; rola aplikacji: ".$role."\n";
 } catch (Throwable $e) {
