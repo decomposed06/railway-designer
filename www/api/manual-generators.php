@@ -21,9 +21,10 @@ $name=$x['name']??null;$kind=$x['kind']??null;$lat=$x['lat']??null;$lon=$x['lon'
 if(!is_string($name)||trim($name)===''||strlen($name)>300||!in_array($kind,['children_home','care_home','boarding','care','other','factory','housing','office','mall','school','hospital'],true)||!is_numeric($lat)||!is_numeric($lon)||$lat<49||$lat>52||$lon<14||$lon>19)mgfail(400,'Nieprawidłowy obiekt');
 foreach(['residents','employees'] as $k)if(!is_int($x[$k]??null)||$x[$k]<0||$x[$k]>100000)mgfail(400,'Nieprawidłowa liczba osób');
 $students=$x['students']??0;if(!is_int($students)||$students<0||$students>100000)mgfail(400,'Nieprawidłowa liczba uczniów');
+$origins=$x['studentOrigins']??[];if(!is_array($origins)||count($origins)>100)mgfail(400,'Nieprawidłowe rejony');foreach($origins as $o){if(!is_array($o)||!is_numeric($o['lat']??null)||!is_numeric($o['lon']??null)||!is_numeric($o['radius']??null)||$o['radius']<=0||$o['radius']>30||!is_int($o['count']??null)||$o['count']<1||$o['count']>100000)mgfail(400,'Nieprawidłowy rejon uczniów');}if(array_sum(array_column($origins,'count'))>$students)mgfail(400,'Rejony przekraczają liczbę uczniów');
 $shifts=$x['shifts']??null;if(!is_array($shifts)||!count($shifts)||count($shifts)>24)mgfail(400,'Nieprawidłowe zmiany');
 foreach($shifts as $z)if(!is_string($z)||!preg_match('/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/D',$z))mgfail(400,'Nieprawidłowa godzina');
-$v[$id]=['id'=>$id,'name'=>trim($name),'kind'=>$kind,'lat'=>(float)$lat,'lon'=>(float)$lon,'residents'=>$x['residents'],'employees'=>$x['employees'],'students'=>$students,'shifts'=>array_values(array_unique($shifts)),'planned'=>($x['planned']??false)===true,'enabled'=>($x['enabled']??true)===true];
+$v[$id]=['id'=>$id,'name'=>trim($name),'kind'=>$kind,'lat'=>(float)$lat,'lon'=>(float)$lon,'residents'=>$x['residents'],'employees'=>$x['employees'],'students'=>$students,'studentOrigins'=>$origins,'shifts'=>array_values(array_unique($shifts)),'planned'=>($x['planned']??false)===true,'enabled'=>($x['enabled']??true)===true];
 }
 $tmp=tempnam($d,'generator-');if(!$tmp||file_put_contents($tmp,json_encode($v,JSON_UNESCAPED_UNICODE|JSON_PRETTY_PRINT))===false||!rename($tmp,$p))mgfail(500,'Błąd zapisu');
 flock($lock,LOCK_UN);fclose($lock);echo json_encode(array_values($v));
