@@ -186,46 +186,26 @@ function showLineDiagnostics(line){
  add('h3','Największe relacje OD (do 30)');for(const v of d.od){const b=add('button',Math.round(v.n)+' os./dobę · '+(labels[v.kind]||v.kind)+' · '+v.a.map(x=>x.toFixed(4)).join(', ')+' → '+v.b.map(x=>x.toFixed(4)).join(', '));b.style.cssText='display:block;margin:4px 0;text-align:left';b.onclick=()=>show(line.path.slice(Math.min(v.i,v.j),Math.max(v.i,v.j)+1))}
  add('h3','Miejsca pracy – komórki źródłowe/docelowe');const jobs=add('div','Wczytywanie nazw zakładów…');fetch('/api/workplaces.php').then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json()}).then(data=>{const by=new Map();for(const f of data.features||[]){if(f.geometry?.type!=='Point')continue;const p=[f.geometry.coordinates[1],f.geometry.coordinates[0]],k=key(p);if(!by.has(k))by.set(k,[]);by.get(k).push(f.properties.name||f.id)}jobs.textContent='';for(const v of d.jobs){const x=document.createElement('div');x.textContent=Math.round(v.n)+' wejść/dobę · '+(by.get(v.k)?.join(', ')||v.k);jobs.append(x)}if(!d.jobs.length)jobs.textContent='Brak podróży do pracy.'}).catch(e=>jobs.textContent='Nie wczytano nazw: '+e.message);add('p','Nazwy zakładów są dopasowane do komórek modelu, nie do indywidualnych pasażerów. Godziny dotyczą wejścia na linię.');document.body.append(el);el.showModal()
 }
+let cancelAssignment=null;
+const cancelAssignmentButton=document.createElement('button');cancelAssignmentButton.textContent='Przerwij przypisywanie podróży';cancelAssignmentButton.hidden=true;progressDock.append(cancelAssignmentButton);cancelAssignmentButton.onclick=()=>cancelAssignment?.();
+async function assignInWorker(plans,flows,share,tick){
+ const worker=new Worker('/simulation/assignment-worker.js?v=1');
+ cancelAssignmentButton.hidden=false;
+ try{return await new Promise((resolve,reject)=>{
+ cancelAssignment=()=>reject(Error('Przerwano przypisywanie podróży'));
+ worker.onerror=e=>reject(Error(e.message||'Błąd workera'));
+ let stage='',started=0,base=0;
+ worker.onmessage=({data:d})=>{if(d.error){reject(Error(d.error));return}if(d.done){resolve(d);return}if(d.progress){if(stage!==d.label){stage=d.label;started=performance.now();base=d.n}const sec=(performance.now()-started)/1000,rate=sec>0?(d.n-base)/sec:0;const extra=rate>0?' · '+Math.round(rate)+' /s · ETA '+Math.ceil((d.total-d.n)/rate/60)+' min':'';Promise.resolve(tick(d.label+extra,d.n,d.total)).catch(reject)}};
+ worker.postMessage({plans,flows,share});
+ })}finally{worker.terminate();cancelAssignment=null;cancelAssignmentButton.hidden=true}
+}
 async function frequencyPlan(routes,iterationLabel='',fixedFleet=false){
  if(!flows.length)throw Error('Najpierw wygeneruj podróże');
  if(![modeShare,occupancy].every(i=>i.checkValidity()&&Number(i.value)>0))throw Error('Sprawdź parametry taboru');
  const share=Number(modeShare.value)/100;
  const tick=async(label,n,total)=>{label=iterationLabel+label;if(optimizingAll)await optDetail(label+' '+n+'/'+total);else await netStage(label,n,total)};
  const reach=accessModel(),points=demandPoints(),plans=[];for(const l of routes){const cells=routeAccessCells(l.path,reach,points);plans.push({l,cells,dailyBoardings:0,diag:{direct:0,transfer:0,purposes:{},od:new Map(),jobs:new Map(),hours:[],peak:null},loads:Array.from({length:48},()=>new Float64Array(l.path.length+1))});if(plans.length%5===0||plans.length===routes.length)await tick('Zasięg linii',plans.length,routes.length)}
- const byCell=new Map();for(const p of plans){p.km=[0];for(let i=1;i<p.l.path.length;i++)p.km.push(p.km[i-1]+dist(p.l.path[i-1],p.l.path[i]));for(const [k,i] of p.cells){if(!byCell.has(k))byCell.set(k,[]);byCell.get(k).push({p,i})}}
- const transfers=new Map(),transferBins=new Map();for(const p of plans){let last=-Infinity;for(let i=0;i<p.l.path.length;i++){if(i!==p.l.path.length-1&&p.km[i]-last<.1)continue;last=p.km[i];const k=key(p.l.path[i]);if(!transferBins.has(k))transferBins.set(k,[]);transferBins.get(k).push({p,i})}}
- let binsDone=0;for(const [k,entries] of transferBins){const [x,y]=k.split(',').map(Number);const neighbors=[];for(let dx=-3;dx<=3;dx++)for(let dy=-3;dy<=3;dy++)neighbors.push(...(transferBins.get([x+dx,y+dy].join(','))||[]));for(const a of entries)for(const b of neighbors){if(a.p===b.p||dist(a.p.l.path[a.i],b.p.l.path[b.i])>.3)continue;let m=transfers.get(a.p);if(!m)transfers.set(a.p,m=new Map());let v=m.get(b.p);if(!v)m.set(b.p,v=[]);v.push([a.i,b.i])}if(++binsDone%100===0||binsDone===transferBins.size)await tick('Węzły przesiadkowe',binsDone,transferBins.size)}
- const cache=new Map();let unserved=0,changed=0,direct=0;
- // Compute best arrival at every reachable boarding point once per origin.
- const originCache=new Map();
- function choose(a,b){
- const k=a+'|'+b;if(cache.has(k))return cache.get(k);
- const ride=(p,i,j)=>Math.abs(p.km[i]-p.km[j])*2.4,wait=p=>Math.max(1,Number(p.l.interval)||30)/2;
- let layers=originCache.get(a);
- if(!layers){
- layers=[];let states=new Map();
- const put=(map,p,i,v,legs)=>{let m=map.get(p);if(!m)map.set(p,m=new Map());if(!m.has(i)||m.get(i).v>v)m.set(i,{v,legs,i})};
- for(const x of byCell.get(a)||[])put(states,x.p,x.i,wait(x.p),[]);
- for(let depth=0;depth<4&&states.size;depth++){
- const envelopes=new Map(),next=new Map();
- for(const [p,entries] of states){
- const sorted=[...entries.values()].sort((a,b)=>a.i-b.i),left=[],right=[];
- let best=null;for(const e of sorted){if(!best||e.v-p.km[e.i]*2.4<best.v-p.km[best.i]*2.4)best=e;left.push(best)}
- best=null;for(let z=sorted.length-1;z>=0;z--){const e=sorted[z];if(!best||e.v+p.km[e.i]*2.4<best.v+p.km[best.i]*2.4)best=e;right[z]=best}
- const at=j=>{let lo=0,hi=sorted.length;while(lo<hi){const m=(lo+hi)>>1;if(sorted[m].i<j)lo=m+1;else hi=m}const x=lo?left[lo-1]:null;let z=lo;while(z<sorted.length&&sorted[z].i===j)z++;const y=right[z]||null;return !x?y:!y?x:x.v+ride(p,x.i,j)<=y.v+ride(p,y.i,j)?x:y};
- envelopes.set(p,at);
- if(depth===3)continue;
- for(const [q,pairs] of transfers.get(p)||[])for(const [u,w] of pairs){const e=at(u);if(!e)continue;const v=e.v+ride(p,e.i,u)+dist(p.l.path[u],q.l.path[w])*60/4.5+wait(q);put(next,q,w,v,[...e.legs,[p,e.i,u]])}
- }
- layers.push(envelopes);states=next;
- }
- if(originCache.size>=8)originCache.delete(originCache.keys().next().value);originCache.set(a,layers);
- }
- let best=null,cost=Infinity;
- for(const layer of layers)for(const y of byCell.get(b)||[]){const e=layer.get(y.p)?.(y.i);if(!e)continue;const v=e.v+ride(y.p,e.i,y.i);if(v<cost){cost=v;best=[...e.legs,[y.p,e.i,y.i]]}}
- if(cache.size>=100000)cache.clear();cache.set(k,best);return best
- }
- let flowDone=0;const orderedFlows=flows.slice().sort((a,b)=>key(a.a).localeCompare(key(b.a)));for(const f of orderedFlows){if(++flowDone%1000===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=key(f.a),b=key(f.b);if(a===b)continue;const n=f.n*share,best=choose(a,b);if(!best){unserved+=n;continue}if(best.length>1)changed+=n;else direct+=n;let minutes=f.hour*60;for(const [p,i,j] of best){p.dailyBoardings+=n;const d=p.diag;d[best.length>1?'transfer':'direct']+=n;d.purposes[f.kind]=(d.purposes[f.kind]||0)+n;const dk=[a,b,f.kind].join('|');let v=d.od.get(dk);if(!v){v={a:f.a,b:f.b,kind:f.kind,i,j,n:0};d.od.set(dk,v)}v.n+=n;if(f.kind==='work'){for(const k of new Set([a,b]))d.jobs.set(k,(d.jobs.get(k)||0)+n)}minutes+=p.l.interval/2;const hour=Math.floor(minutes/60)%24,load=p.loads[hour*2+(i>j?1:0)];load[Math.min(i,j)]+=n;load[Math.max(i,j)]-=n;minutes+=Math.abs(p.km[i]-p.km[j])*2.4+3}}
+ const result=await assignInWorker(plans,flows,share,tick);const {direct,changed,unserved}=result;for(let i=0;i<plans.length;i++){plans[i].loads=result.plans[i].loads;plans[i].diag=result.plans[i].diag;plans[i].dailyBoardings=result.plans[i].dailyBoardings}
  frequencyPlan.summary='bezpośrednio: '+Math.round(direct)+'; z przesiadką: '+Math.round(changed)+'; bez połączenia: '+Math.round(unserved);
  for(const p of plans){let peak=0;const hourly=[];for(let h=0;h<24;h++){let max=0;const dirs=[];for(let dir=0;dir<2;dir++){let sum=0,dm=0,idx=0;for(const delta of p.loads[h*2+dir]){sum+=delta;dm=Math.max(dm,sum);if(idx<p.l.path.length-1&&(!p.diag.peak||sum>p.diag.peak.n))p.diag.peak={n:sum,h,dir,i:idx};idx++}dirs.push(dm);max=Math.max(max,dm)}p.diag.hours.push(dirs);hourly.push(Math.round(max));peak=Math.max(peak,max)}const choice=fixedFleet?{type:p.l.vehicleType,interval:p.l.interval}:fleetChoice(p.l,peak),interval=choice.interval;p.l.vehicleType=choice.type;p.l.interval=interval;p.l.peak=Math.ceil(peak);p.l.hourly=hourly;p.l.dailyBoardings=Math.round(p.dailyBoardings);p.l.buses=Math.ceil((2*p.l.km/25*60+10)/interval);const d=p.diag;d.od=[...d.od.values()].sort((a,b)=>b.n-a.n).slice(0,30);d.jobs=[...d.jobs].map(([k,n])=>({k,n})).sort((a,b)=>b.n-a.n).slice(0,30);lineDiagnostics.set(p.l,d)}
  return Math.round(unserved);
