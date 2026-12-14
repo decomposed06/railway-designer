@@ -18,11 +18,11 @@ $lock=fopen($d.'manual-generators.lock','c');if(!$lock||!flock($lock,LOCK_EX))mg
 $v=mgread($p);
 if(($x['delete']??false)===true){unset($v[$id]);}else{
 $name=$x['name']??null;$kind=$x['kind']??null;$lat=$x['lat']??null;$lon=$x['lon']??null;
-if(!is_string($name)||trim($name)===''||strlen($name)>300||!in_array($kind,['children_home','care_home','boarding','care','other'],true)||!is_numeric($lat)||!is_numeric($lon)||$lat<49||$lat>52||$lon<14||$lon>19)mgfail(400,'Nieprawidłowy obiekt');
+if(!is_string($name)||trim($name)===''||strlen($name)>300||!in_array($kind,['children_home','care_home','boarding','care','other','factory','housing','office','mall','school','hospital'],true)||!is_numeric($lat)||!is_numeric($lon)||$lat<49||$lat>52||$lon<14||$lon>19)mgfail(400,'Nieprawidłowy obiekt');
 foreach(['residents','employees'] as $k)if(!is_int($x[$k]??null)||$x[$k]<0||$x[$k]>100000)mgfail(400,'Nieprawidłowa liczba osób');
 $shifts=$x['shifts']??null;if(!is_array($shifts)||!count($shifts)||count($shifts)>24)mgfail(400,'Nieprawidłowe zmiany');
 foreach($shifts as $z)if(!is_string($z)||!preg_match('/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/D',$z))mgfail(400,'Nieprawidłowa godzina');
-$v[$id]=['id'=>$id,'name'=>trim($name),'kind'=>$kind,'lat'=>(float)$lat,'lon'=>(float)$lon,'residents'=>$x['residents'],'employees'=>$x['employees'],'shifts'=>array_values(array_unique($shifts))];
+$v[$id]=['id'=>$id,'name'=>trim($name),'kind'=>$kind,'lat'=>(float)$lat,'lon'=>(float)$lon,'residents'=>$x['residents'],'employees'=>$x['employees'],'shifts'=>array_values(array_unique($shifts)),'planned'=>($x['planned']??false)===true,'enabled'=>($x['enabled']??true)===true];
 }
 $tmp=tempnam($d,'generator-');if(!$tmp||file_put_contents($tmp,json_encode($v,JSON_UNESCAPED_UNICODE|JSON_PRETTY_PRINT))===false||!rename($tmp,$p))mgfail(500,'Błąd zapisu');
 flock($lock,LOCK_UN);fclose($lock);echo json_encode(array_values($v));
