@@ -15,6 +15,8 @@ $parts=[
 ];
 $endpoints=getenv('OVERPASS_URL')?[getenv('OVERPASS_URL')]:['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'];
 $refresh=in_array('--refresh',$argv,true);
+$only=null;foreach($argv as $arg)if(str_starts_with($arg,'--refresh-part='))$only=substr($arg,15);
+if($only!==null&&!isset($parts[$only]))throw new RuntimeException('Unknown import part: '.$only);
 $cache=$dir.'/overpass';
 if(!is_dir($cache)&&!mkdir($cache,0775,true)) throw new RuntimeException('Cannot create cache');
 function requestOverpass(string $query,array $endpoints): array {
@@ -28,7 +30,7 @@ function requestOverpass(string $query,array $endpoints): array {
             if($raw!==false && $status===200){
                 try{$d=json_decode($raw,true,512,JSON_THROW_ON_ERROR);if(isset($d['elements'])&&is_array($d['elements'])&&empty($d['remark']))return $d;$last=$d['remark']??'Invalid response';}catch(JsonException $e){$last=$e->getMessage();}
             }else{$last="HTTP $status $error ".substr(strip_tags((string)$raw),0,500);}
-            fwrite(STDERR,"  Failed: $last\n");sleep(10);
+            fwrite(STDERR,"  Failed: $last\n");sleep(min(120,10*(2**$round)));
         }
         if($round===0)sleep(20);
     }
@@ -40,7 +42,7 @@ foreach($parts as $name=>$body){
     $path=$cache.'/'.$name.'-'.substr(hash('sha256',$query),0,12).'.json';
     fwrite(STDERR,"Import: $name\n");
     $d=null;
-    if(!$refresh && is_readable($path)){
+    if(!$refresh && $only!==$name && is_readable($path)){
         $candidate=json_decode(file_get_contents($path),true);
         if(isset($candidate['elements'])&&is_array($candidate['elements'])&&empty($candidate['remark'])){$d=$candidate;fwrite(STDERR,"  cache hit\n");}
     }
