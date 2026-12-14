@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -21,6 +22,9 @@ def categories(t, road=False):
     a = {"school":"school","kindergarten":"kindergarten","hospital":"hospital",
          "clinic":"clinic","doctors":"clinic","university":"education","college":"education"}
     if t.get("amenity") in a: c.append(a[t["amenity"]])
+    if "school" not in c and t.get("amenity") not in ("kindergarten", "university", "college"):
+        if t.get("building") == "school" or re.search(r"\b(?:Zespół\s+Szkół|Liceum|Technikum|Szkoła\s+Branżowa|Szkoła\s+Podstawowa|Gimnazjum)\b", t.get("name", ""), re.IGNORECASE):
+            c.append("school")
     if "shop" in t or t.get("building") == "mall": c.append("shop")
     if "office" in t or "industrial" in t or t.get("landuse") in ("industrial","commercial","retail"): c.append("workplace")
     if "public_transport" in t or t.get("highway") == "bus_stop": c.append("transit")
