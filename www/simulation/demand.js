@@ -295,6 +295,8 @@ async function enforceMatomi(routes,report){
  await report('Prawo Matomiego: brak dalszych połączeń; odrzucono '+removed+' linii; pozostało '+next.length);
  }
  if(merged||removed){await report('Końcowe przypisanie podróży po prawie Matomiego');await frequencyPlan(next);}
+ // Explicit exception: short routes remaining after merging are removed even if they have exclusive coverage.
+ while(true){const short=next.filter(l=>l.km<3&&violatesMatomi(l));if(!short.length)break;const rejected=new Set(short);next=next.filter(l=>!rejected.has(l));removed+=short.length;await report('Prawo Matomiego: automatycznie usunięto krótkie linie (<3 km): '+short.map(l=>l.name).join(', '));if(!next.length)break;await frequencyPlan(next);}
  return {routes:next,removed,merged};
 }
 const lineDiagnostics=new WeakMap();
