@@ -441,7 +441,7 @@ const joinNetwork=async()=>{
  if(km>maxLength||new Set(path.map(point)).size!==path.length){rejected.add(id);continue}
  const combined={...a,path,km,interval:Math.min(a.interval,b.interval)};delete combined.waypoints;
  const trial=next.filter((_,k)=>k!==i&&k!==j).map(clone);trial.push(combined);
- if(!preservesComponents(networkComponents(next),networkComponents(trial),new Map([[b.name,a.name]]))||await frequencyPlan(trial)>lossLimit){rejected.add(id);continue}
+ if(!preservesComponents(networkComponents(next),networkComponents(trial),new Map([[b.name,a.name]]))){rejected.add(id);continue}
  next=trial;joined++;status.textContent='Połączono odcinki: '+joined;await optDetail(status.textContent);await pause();
  }
  // Connect disconnected components using shortest feasible road links between route endpoints.
@@ -452,7 +452,7 @@ const joinNetwork=async()=>{
  for(const o of options.slice(0,100)){if(o.d>maxLength)break;const l=busGraph.route(o.p,o.q);if(!l||l.km>maxLength||l.km<=0)continue;let name='P'+(bridges+1);while(next.some(x=>x.name===name))name+='P';const trial=next.concat({...l,name,color:colors[next.length%colors.length],tier:'peripheral',interval:60});if(new Set(networkComponents(trial).values()).size>=groups.size)continue;next=trial;bridges++;added=true;break}
  if(!added)break;status.textContent='Łączenie fragmentów: '+bridges;await optDetail(status.textContent);await pause();
  }
- await optDetail('Końcowe przeliczanie obciążenia '+next.length+' linii…');const missed=await frequencyPlan(next);if(missed>lossLimit)throw Error('Zbyt duża utrata podróży');if(lines!==original)throw Error('Sieć zmieniono podczas operacji');optimizationBackup=original;lines=next;saveNet();renderNet();status.textContent='Połączono odcinki: '+joined+'; nowe łączniki: '+bridges+'; części sieci: '+new Set(networkComponents(next).values()).size+'; '+frequencyPlan.summary;
+ await optDetail('Końcowe przeliczanie obciążenia '+next.length+' linii…');const missed=joined||bridges?await frequencyPlan(next):baseline;if(missed>lossLimit){if(new Set(networkComponents(original).values()).size>1)throw Error('Połączenie fragmentów przekracza limit utraty podróży');await optDetail('Paczka połączeń przekracza limit — zachowano poprzednią sieć');return;}if(lines!==original)throw Error('Sieć zmieniono podczas operacji');optimizationBackup=original;lines=next;if(!optimizingAll){await saveNet();renderNet();}status.textContent='Połączono odcinki: '+joined+'; nowe łączniki: '+bridges+'; części sieci: '+new Set(networkComponents(next).values()).size+'; '+frequencyPlan.summary;
  }catch(e){status.textContent='Łączenie: '+e.message;console.error(e);throw e}finally{joinButton.disabled=generate.disabled=optimize.disabled=mergeButton.disabled=false;undoOptimize.disabled=!optimizationBackup}
 };
 
