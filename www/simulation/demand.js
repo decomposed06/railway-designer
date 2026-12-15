@@ -127,6 +127,28 @@ const recalcFreq=make('button','Przelicz zapotrzebowanie i tabor całej sieci');
 
 let previousReport=null,latestReport=null;
 const reportButton=make('button','Raport i statystyki sieci');
+const optimizeStopsButton=make('button','Optymalizuj przystanki');optimizeStopsButton.hidden=!canEdit;
+optimizeStopsButton.onclick=async()=>{
+ if(!canEdit||!flows.length||!lines.length||generate.disabled||recalcFreq.disabled||pendingNetworkSaves||!serverReady||serverFailed){alert('Wczytaj potoki i sieć oraz zakończ obliczenia.');return}
+ const raw=prompt('Minimalny odstęp między przystankami (m)', '500');if(raw===null)return;const spacing=Number(raw)/1000;if(!Number.isFinite(spacing)||spacing<.2||spacing>1.5){alert('Podaj odstęp 200–1500 m.');return}
+ optimizeStopsButton.disabled=generate.disabled=recalcFreq.disabled=true;
+ try{
+ synchronizeStops(lines);const draft=JSON.parse(JSON.stringify(lines)),stops=new Map(),reach=accessModel(),share=transitShareModel(),points=new Map();
+ for(const f of flows){const n=f.n*share(f.a,f.b);for(const p of [f.a,f.b]){const k=key(p),v=points.get(k)||{p,n:0};v.n+=n;points.set(k,v)}}
+ for(let j=0;j<lines.length;j++){const l=lines[j];draft[j].stops=lineStops(l).slice();for(const i of draft[j].stops){const p=l.path[i],k=stopKey(p),v=stops.get(k)||{k,p,refs:[],protected:false,score:0};v.refs.push([j,i]);v.protected||=i===0||i===l.path.length-1||Boolean(l.stopNames?.[i]);stops.set(k,v)}}
+ const important=Object.values(poiDiagnostics).filter(d=>d.position&&(d.workersDeclared>=50||d.studentsDeclared>=50||d.studentsAutomatic+d.studentsManual>=50)).map(d=>d.position);
+ const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('POI HTTP '+response.status);for(const f of (await response.json()).features){const t=f.properties?.tags||{};if(f.properties?.categories?.some(k=>['hospital','clinic','school','kindergarten','office','tourism'].includes(k))||/zamek\s+książ|andrzejówka|stara\s+kopalnia|muzeum\s+porcelany/iu.test(t.name||'')){const p=center(f);if(p)important.push(p)}}
+ const all=[...stops.values()];for(const p of important){let best=null,d=Infinity;for(const v of all){const x=dist(p,v.p);if(x<d){best=v;d=x}}if(best&&d<=reach(p))best.protected=true}
+ const bins=new Map();for(const v of points.values()){const k=key(v.p);bins.set(k,v)}
+ const coverage=new Map(),counts=new Map();for(const v of all){const [x,y]=cell(v.p),range=Math.ceil(Math.max(.2,Number(access.value)/1000||1)*12),keys=[];for(let dx=-range;dx<=range;dx++)for(let dy=-range;dy<=range;dy++){const k=[x+dx,y+dy].join(','),p=bins.get(k);if(p&&dist(p.p,v.p)<=reach(p.p)){keys.push(k);counts.set(k,(counts.get(k)||0)+1);v.score+=p.n}}coverage.set(v.k,keys)}
+ const kept=new Set(stops.keys()),removed=[];for(const v of all.sort((a,b)=>a.score-b.score)){if(v.protected)continue;const lineIds=new Set(v.refs.map(r=>r[0]));if(lineIds.size>1)continue;const [j,i]=v.refs[0],l=draft[j],idx=l.stops.indexOf(i);if(idx<=0||idx===l.stops.length-1)continue;const neighbors=[l.stops[idx-1],l.stops[idx+1]];let close=false;for(const q of neighbors){let d=0;for(let t=Math.min(i,q)+1;t<=Math.max(i,q);t++)d+=dist(l.path[t-1],l.path[t]);if(d<spacing)close=true}if(!close)continue;if(coverage.get(v.k).some(k=>counts.get(k)<=1))continue;
+ l.stops.splice(idx,1);l.excludedStops=[...new Set([...(l.excludedStops||[]),v.k])];kept.delete(v.k);removed.push(v);for(const k of coverage.get(v.k))counts.set(k,counts.get(k)-1)}
+ if(!removed.length){alert('Nie znaleziono przystanków spełniających bezpieczne kryteria usunięcia.');return}
+ if(!confirm('Przystanki: '+stops.size+' → '+kept.size+'. Usunąć '+removed.length+' przystanków? Pokrycie punktów potoków w zasięgu dojścia pozostanie zachowane. Zapiszemy kopię projektu.'))return;
+ downloadNetworkProject();for(const l of draft)for(const k of ['stopCounts','dailyBoardings','hourly','peak','diag','loads'])delete l[k];await persistNetwork(draft);lines=draft;assignmentGeometryCache=null;optimizationBackup=null;undoOptimize.disabled=true;previousReport=latestReport;latestReport=networkReport(lines);saveSettings();renderNet();status.textContent='Usunięto '+removed.length+' przystanków. Przelicz częstotliwości i pasażerów.';
+ }catch(e){alert('Optymalizacja przystanków: '+e.message)}finally{optimizeStopsButton.disabled=generate.disabled=recalcFreq.disabled=false}
+};
+
 const projectExport=make('button','Zapisz projekt sieci (JSON)'),projectImport=make('button','Wczytaj projekt sieci (JSON)');
 projectImport.hidden=!canEdit;
 function downloadNetworkProject(){synchronizeStops(lines);const project={format:'phototrans-bus-network',version:1,savedAt:new Date().toISOString(),lines:lines.map(l=>({...l,stops:lineStops(l).slice()})),reports:{previous:previousReport,latest:latestReport}};const url=URL.createObjectURL(new Blob([JSON.stringify(project)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='projekt-sieci-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
