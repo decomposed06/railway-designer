@@ -28,6 +28,8 @@ def categories(t, road=False):
     if "shop" in t or t.get("building") == "mall": c.append("shop")
     if "office" in t or "industrial" in t or t.get("landuse") in ("industrial","commercial","retail"): c.append("workplace")
     if "public_transport" in t or t.get("highway") == "bus_stop": c.append("transit")
+    if t.get("office") == "government" or t.get("amenity") in ("townhall","public_building","courthouse"): c.append("office")
+    if t.get("tourism") in ("attraction","museum","gallery","alpine_hut") or re.search(r"zamek\s+książ|andrzejówka|stara\s+kopalnia|muzeum\s+porcelany", t.get("name",""), re.IGNORECASE): c.append("tourism")
     return c
 
 class Boundary(osmium.SimpleHandler):
