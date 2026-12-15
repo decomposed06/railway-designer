@@ -144,7 +144,7 @@ const reportButton=make('button','Raport i statystyki sieci');
 async function cachedNetworkFeatures(){if(networkFeatures.length)return networkFeatures;const r=await fetch('/api/walbrzych.php');if(!r.ok)throw Error('OSM HTTP '+r.status+' /api/walbrzych.php');const d=await r.json();networkFeatures=d.features;return networkFeatures;}
 async function connectedComponents(routes){
  synchronizeStops(routes);const plans=routes.map(l=>({l,stops:lineStops(l),cells:[]}));const walkingFeatures=(await cachedNetworkFeatures()).filter(f=>f.properties?.tags?.highway);
- const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=9');w.onerror=e=>{w.terminate();reject(Error(e.message))};w.onmessage=({data:d})=>{if(d.error){w.terminate();reject(Error(d.error))}else if(d.done){w.terminate();resolve(d.geometry)}};w.postMessage({plans,buildOnly:true,walkingFeatures})});
+ const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=10');w.onerror=e=>{w.terminate();reject(Error(e.message))};w.onmessage=({data:d})=>{if(d.error){w.terminate();reject(Error(d.error))}else if(d.done){w.terminate();resolve(d.geometry)}};w.postMessage({plans,buildOnly:true,walkingFeatures})});
  const parent=routes.map((_,i)=>i),root=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i]}return i};for(let i=0;i<geometry.length;i++)for(let j=0;j<geometry[i].length;j+=4){const k=geometry[i][j+1];if(geometry[i][j+3]<=5)parent[root(i)]=root(k)}
  const groups=new Map();for(let i=0;i<routes.length;i++){const k=root(i);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(i)}return [...groups.values()].sort((a,b)=>b.length-a.length);
 }
@@ -352,14 +352,14 @@ async function assignInWorker(plans,flows,share,tick){
  try{
  const signature=JSON.stringify(plans.map(p=>[p.l.path,p.stops]));
  if(!assignmentGeometryCache||assignmentGeometryCache.signature!==signature){
- const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=9');workers.push(w);cancelAssignment=()=>reject(Error('Przerwano budowę grafu'));w.onerror=e=>reject(Error(e.message||'Błąd grafu'));w.onmessage=({data:d})=>{if(d.error)reject(Error(d.error));else if(d.done){w.terminate();resolve(d.geometry)}else if(d.progress)Promise.resolve(tick(d.label,d.n,d.total)).catch(reject)};cachedNetworkFeatures().then(features=>w.postMessage({plans,buildOnly:true,walkingFeatures:features.filter(f=>f.properties?.tags?.highway)})).catch(reject)});
+ const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=10');workers.push(w);cancelAssignment=()=>reject(Error('Przerwano budowę grafu'));w.onerror=e=>reject(Error(e.message||'Błąd grafu'));w.onmessage=({data:d})=>{if(d.error)reject(Error(d.error));else if(d.done){w.terminate();resolve(d.geometry)}else if(d.progress)Promise.resolve(tick(d.label,d.n,d.total)).catch(reject)};cachedNetworkFeatures().then(features=>w.postMessage({plans,buildOnly:true,walkingFeatures:features.filter(f=>f.properties?.tags?.highway)})).catch(reject)});
  assignmentGeometryCache={signature,geometry};
  }
  const results=await new Promise((resolve,reject)=>{
  cancelAssignment=()=>{cancelled=true;reject(Error('Przerwano przypisywanie podróży'))};
  const results=new Array(count);let finished=0,started=0;
  for(let i=0;i<count;i++){
- const w=new Worker('/simulation/assignment-worker.js?v=9');workers.push(w);
+ const w=new Worker('/simulation/assignment-worker.js?v=10');workers.push(w);
  w.onerror=e=>reject(Error(e.message||'Błąd workera'));
  w.onmessage=({data:d})=>{if(cancelled)return;if(d.error){reject(Error(d.error));return}
  if(d.done){results[i]=d;progress[i]={label:'Przypisywanie podróży',n:sizes[i],total:sizes[i]};if(++finished===count)resolve(results);return}
@@ -556,7 +556,7 @@ async function exportSingleLineSvg(line,relation){
  const nameAt=q=>{let best=null,d=Infinity;for(const f of places){const z=dist(q,f.p);if(z>(f.transit?.35:3))continue;const score=z+(f.transit?0:.35);if(score<d){best=f.name;d=score}}return best||q.map(x=>x.toFixed(4)).join(', ')};
  const ends=[line.stopNames?.[0]||nameAt(p[0]),line.stopNames?.[p.length-1]||nameAt(p.at(-1))];
  const plans=lines.map(l=>({l,stops:lineStops(l),cells:[]})),li=lines.indexOf(line),transfers=new Map();
- const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=9');w.onerror=e=>{w.terminate();reject(Error(e.message))};w.onmessage=({data:d})=>{if(d.error){w.terminate();reject(Error(d.error))}else if(d.done){w.terminate();resolve(d.geometry)}};w.postMessage({plans,buildOnly:true,walkingFeatures:features.filter(f=>f.properties?.tags?.highway)})});
+ const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=10');w.onerror=e=>{w.terminate();reject(Error(e.message))};w.onmessage=({data:d})=>{if(d.error){w.terminate();reject(Error(d.error))}else if(d.done){w.terminate();resolve(d.geometry)}};w.postMessage({plans,buildOnly:true,walkingFeatures:features.filter(f=>f.properties?.tags?.highway)})});
  const g=geometry[li]||[];for(let j=0;j<g.length;j+=4){const i=g[j],other=lines[g[j+1]];if(!other||other===line||g[j+3]>5)continue;const m=transfers.get(i)||new Map();m.set(other.name,Math.min(m.get(other.name)??Infinity,g[j+3]));transfers.set(i,m)}
  const rows=idx.map((i,n)=>({i,n:n+1,name:line.stopNames?.[i]||(i===0?ends[0]:i===p.length-1?ends[1]:nameAt(p[i])),links:[...(transfers.get(i)||new Map())].sort((a,b)=>String(a[0]).localeCompare(String(b[0]),'pl',{numeric:true}))}));
  const d=line.diag||lineDiagnostics.get(line),labels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',tourism:'Turystyka i kultura'},palette={work:'#2563eb',school:'#9333ea',kindergarten:'#a855f7',shop:'#059669',clinic:'#dc2626',hospital:'#be123c',office:'#64748b',tourism:'#b45309'};
