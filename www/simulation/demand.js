@@ -127,8 +127,9 @@ const recalcFreq=make('button','Przelicz zapotrzebowanie i tabor całej sieci');
 
 let previousReport=null,latestReport=null;
 const reportButton=make('button','Raport i statystyki sieci');
+async function cachedNetworkFeatures(){if(networkFeatures.length)return networkFeatures;const r=await fetch('/api/walbrzych.php');if(!r.ok)throw Error('OSM HTTP '+r.status+' /api/walbrzych.php');const d=await r.json();networkFeatures=d.features;return networkFeatures;}
 async function connectedComponents(routes){
- synchronizeStops(routes);const plans=routes.map(l=>({l,stops:lineStops(l),cells:[]}));const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);const walkingFeatures=(await response.json()).features.filter(f=>f.properties?.tags?.highway);
+ synchronizeStops(routes);const plans=routes.map(l=>({l,stops:lineStops(l),cells:[]}));const walkingFeatures=(await cachedNetworkFeatures()).filter(f=>f.properties?.tags?.highway);
  const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=7');w.onerror=e=>{w.terminate();reject(Error(e.message))};w.onmessage=({data:d})=>{if(d.error){w.terminate();reject(Error(d.error))}else if(d.done){w.terminate();resolve(d.geometry)}};w.postMessage({plans,buildOnly:true,walkingFeatures})});
  const parent=routes.map((_,i)=>i),root=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i]}return i};for(let i=0;i<geometry.length;i++)for(let j=0;j<geometry[i].length;j+=4){const k=geometry[i][j+1];if(geometry[i][j+3]<=5)parent[root(i)]=root(k)}
  const groups=new Map();for(let i=0;i<routes.length;i++){const k=root(i);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(i)}return [...groups.values()].sort((a,b)=>b.length-a.length);
@@ -149,7 +150,7 @@ async function thinNetworkStops(routes,spacing){
  for(const f of flows){const n=f.n*share(f.a,f.b);for(const p of [f.a,f.b]){const k=key(p),v=points.get(k)||{p,n:0};v.n+=n;points.set(k,v)}}
  for(let j=0;j<routes.length;j++){const l=routes[j];draft[j].stops=lineStops(l).slice();for(const i of draft[j].stops){const p=l.path[i],k=stopKey(p),v=stops.get(k)||{k,p,refs:[],protected:false,score:0};v.refs.push([j,i]);v.protected||=i===0||i===l.path.length-1||Boolean(l.stopNames?.[i]);stops.set(k,v)}}
  const important=Object.values(poiDiagnostics).filter(d=>d.position&&(d.workersDeclared>=50||d.studentsDeclared>=50||d.studentsAutomatic+d.studentsManual>=50)).map(d=>d.position);
- const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('POI HTTP '+response.status);for(const f of (await response.json()).features){const t=f.properties?.tags||{};if(f.properties?.categories?.some(k=>['hospital','clinic','school','kindergarten','office','tourism'].includes(k))||/zamek\s+książ|andrzejówka|stara\s+kopalnia|muzeum\s+porcelany/iu.test(t.name||'')){const p=center(f);if(p)important.push(p)}}
+ for(const f of await cachedNetworkFeatures()){const t=f.properties?.tags||{};if(f.properties?.categories?.some(k=>['hospital','clinic','school','kindergarten','office','tourism'].includes(k))||/zamek\s+książ|andrzejówka|stara\s+kopalnia|muzeum\s+porcelany/iu.test(t.name||'')){const p=center(f);if(p)important.push(p)}}
  const all=[...stops.values()];for(const p of important){let best=null,d=Infinity;for(const v of all){const x=dist(p,v.p);if(x<d){best=v;d=x}}if(best&&d<=reach(p))best.protected=true}
  const bins=new Map();for(const v of points.values()){const k=key(v.p);bins.set(k,v)}
  const coverage=new Map(),counts=new Map();for(const v of all){const [x,y]=cell(v.p),range=Math.ceil(Math.max(.2,Number(access.value)/1000||1)*12),keys=[];for(let dx=-range;dx<=range;dx++)for(let dy=-range;dy<=range;dy++){const k=[x+dx,y+dy].join(','),p=bins.get(k);if(p&&dist(p.p,v.p)<=reach(p.p)){keys.push(k);counts.set(k,(counts.get(k)||0)+1);v.score+=p.n}}coverage.set(v.k,keys)}
@@ -314,7 +315,7 @@ async function assignInWorker(plans,flows,share,tick){
  try{
  const signature=JSON.stringify(plans.map(p=>[p.l.path,p.stops]));
  if(!assignmentGeometryCache||assignmentGeometryCache.signature!==signature){
- const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=7');workers.push(w);cancelAssignment=()=>reject(Error('Przerwano budowę grafu'));w.onerror=e=>reject(Error(e.message||'Błąd grafu'));w.onmessage=({data:d})=>{if(d.error)reject(Error(d.error));else if(d.done){w.terminate();resolve(d.geometry)}else if(d.progress)Promise.resolve(tick(d.label,d.n,d.total)).catch(reject)};fetch('/api/walbrzych.php').then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json()}).then(d=>w.postMessage({plans,buildOnly:true,walkingFeatures:d.features.filter(f=>f.properties?.tags?.highway)})).catch(reject)});
+ const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=7');workers.push(w);cancelAssignment=()=>reject(Error('Przerwano budowę grafu'));w.onerror=e=>reject(Error(e.message||'Błąd grafu'));w.onmessage=({data:d})=>{if(d.error)reject(Error(d.error));else if(d.done){w.terminate();resolve(d.geometry)}else if(d.progress)Promise.resolve(tick(d.label,d.n,d.total)).catch(reject)};cachedNetworkFeatures().then(features=>w.postMessage({plans,buildOnly:true,walkingFeatures:features.filter(f=>f.properties?.tags?.highway)})).catch(reject)});
  assignmentGeometryCache={signature,geometry};
  }
  const results=await new Promise((resolve,reject)=>{
@@ -470,7 +471,7 @@ const share=transitShareModel(),pairs=new Map(),hubs=new Map();for(const raw of 
 
 const od=[...pairs.values()].sort((a,b)=>b.n-a.n),top=[...hubs.values()].sort((a,b)=>b.n-a.n),reach=accessModel(),limit=500,next=[],served=new Set(),coveredCells=new Set();
 // Prioritize actual destinations, independently of residential density.
-const poiResponse=await fetch('/api/walbrzych.php');if(!poiResponse.ok)throw Error('POI HTTP '+poiResponse.status);const poiData=await poiResponse.json();
+const poiData={features:await cachedNetworkFeatures()};
 const goalHubs=new Map(),special=/zamek\s+książ|andrzejówka|stara\s+kopalnia|muzeum\s+porcelany/iu;
 function goal(p,kind,required=false,name=''){if(!p)return;const k=key(p),h=goalHubs.get(k)||{p,k,n:0,origins:new Map(),kinds:new Set(),required:false,name};h.kinds.add(kind);h.required||=required;if(name)h.name=name;goalHubs.set(k,h)}
 for(const f of poiData.features){const t=f.properties?.tags||{},cats=f.properties?.categories||[],name=t.name||'';for(const kind of ['school','kindergarten','shop','clinic','hospital','office','tourism'])if(cats.includes(kind))goal(center(f),kind);if(t.office==='government'||['townhall','public_building','courthouse'].includes(t.amenity))goal(center(f),'office',true,name);if(special.test(name))goal(center(f),'tourism',true,name);else if(['attraction','museum','gallery','alpine_hut'].includes(t.tourism))goal(center(f),'tourism',false,name)}
