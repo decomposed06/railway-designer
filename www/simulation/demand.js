@@ -138,7 +138,7 @@ async function connectGeneratedNetwork(routes,minKm,maxKm){
  await netStage('Kontrola spójności sieci · iteracja '+(attempt+1));const groups=await connectedComponents(routes);if(groups.length<=1)return;
  const main=groups[0].flatMap(j=>lineStops(routes[j]).map(i=>routes[j].path[i]));const other=groups[1].flatMap(j=>lineStops(routes[j]).map(i=>routes[j].path[i]));const candidates=[];
  for(const a of other){let best=null,d=Infinity;for(const b of main){const x=dist(a,b);if(x<d&&x>.001){d=x;best=b}}if(best&&d<=maxKm)candidates.push({a,b:best,d})}
- let bridge=null;for(const c of candidates.sort((a,b)=>a.d-b.d).slice(0,40)){const l=busGraph.route(c.a,c.b);if(l&&l.km>=minKm&&l.km<=maxKm&&l.path.length>=2&&stopKey(l.path[0])===stopKey(c.a)&&stopKey(l.path.at(-1))===stopKey(c.b)){bridge=l;break}}
+ let bridge=null;for(const c of candidates.sort((a,b)=>a.d-b.d).slice(0,40)){const l=busGraph.route(c.a,c.b);if(l&&l.km>0&&l.km<=maxKm&&l.path.length>=2&&stopKey(l.path[0])===stopKey(c.a)&&stopKey(l.path.at(-1))===stopKey(c.b)){bridge=l;break}}
  if(!bridge)throw Error('Nie można połączyć wszystkich części sieci w zadanym limicie długości. Liczba części: '+groups.length);
  const used=new Set(routes.map(l=>String(l.name)));let n=1;while(used.has(String(n)))n++;routes.push({...bridge,name:String(n),color:colors[(n-1)%colors.length],interval:30,tier:'connector',demand:0});
  }
@@ -486,7 +486,7 @@ const bucket=p=>[Math.floor(p[1]*70/.3),Math.floor(p[0]*111/.3)];
 function touches(l){if(!next.length)return true;for(const p of l.path){const [x,y]=bucket(p);for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(const q of networkNodes.get((x+dx)+','+(y+dy))||[])if(dist(p,q)<=.3)return true}return false}
 function indexRoute(l){for(const p of l.path){const k=bucket(p).join(',');if(!networkNodes.has(k))networkNodes.set(k,[]);networkNodes.get(k).push(p)}}
 
-const addRoute=(l,tier,gain)=>{if(l.km<lo||l.km>hi)return false;const cells=routeCells(l);const line={path:l.path,km:l.km,name:String(next.length+1),color:colors[next.length%colors.length],interval:30,demand:gain,tier};next.push(line);indexRoute(line);for(const h of eligible)if(nearby(h.p,l.path))coveredCells.add(h.k);for(const k of cells)coveredCells.add(k);for(let i=0;i<od.length;i++)if(cells.has(od[i].ak)&&cells.has(od[i].bk))served.add(i)};
+const addRoute=(l,tier,gain)=>{if(l.km<=0||l.km>hi||(!['secondary','peripheral','connector'].includes(tier)&&l.km<lo))return false;const cells=routeCells(l);const line={path:l.path,km:l.km,name:String(next.length+1),color:colors[next.length%colors.length],interval:30,demand:gain,tier};next.push(line);indexRoute(line);for(const h of eligible)if(nearby(h.p,l.path))coveredCells.add(h.k);for(const k of cells)coveredCells.add(k);for(let i=0;i<od.length;i++)if(cells.has(od[i].ak)&&cells.has(od[i].bk))served.add(i)};
 // Extend short OD seeds along road corridors before scoring their demand.
 async function extendSeed(seed){let l=seed;const used=()=>new Set(l.path.map(p=>p.join(',')));for(let step=0;step<2&&l.km<mid;step++){let best=null,score=-Infinity;const occupied=used();for(const reverse of [false,true]){const A=reverse?[...l.path].reverse():l.path,end=A.at(-1),start=A[0];const choices=top.filter(h=>dist(end,h.p)>=Math.max(1,(lo-l.km)*.5)&&dist(end,h.p)<=hi-l.km&&dist(start,h.p)>dist(start,end)).sort((a,b)=>Math.abs(dist(end,a.p)-Math.max(2,mid-l.km))-Math.abs(dist(end,b.p)-Math.max(2,mid-l.km))).slice(0,3);for(const h of choices){await pause();const link=busGraph.route(end,h.p);if(!link||l.km+link.km>hi||link.path[0].join(',')!==end.join(',')||link.path.slice(1).some(p=>occupied.has(p.join(','))))continue;const km=l.km+link.km,v=Math.log1p(h.n)-Math.abs(mid-km)*.15;if(v>score){score=v;best={path:A.concat(link.path.slice(1)),km}}}}if(!best)break;l=best}return l}
 const candidates=[],seen=new Set();let tested=0;
@@ -499,7 +499,7 @@ while(next.length<limit){let best=-1,score=0,gain=0;for(let i=0;i<candidates.len
 async function feeder(p,n,tier){
  synchronizeStops(next);const nodes=new Map();for(const l of next)for(const i of lineStops(l)){const q=l.path[i],k=stopKey(q),v=nodes.get(k)||{p:q,lines:new Set()};v.lines.add(l.name);nodes.set(k,v)}
  const candidates=[...nodes.values()].map(v=>({...v,d:dist(p,v.p)})).filter(v=>v.d<=hi&&v.d>.1).sort((a,b)=>(a.d/(1+.2*Math.min(5,a.lines.size)))-(b.d/(1+.2*Math.min(5,b.lines.size))));
- let best=null,score=-Infinity;for(const v of candidates.slice(0,40)){await pause();const l=busGraph.route(p,v.p);if(!l||l.km<lo||l.km>hi||stopKey(l.path.at(-1))!==stopKey(v.p)||dist(p,l.path[0])>reach(p))continue;const value=Math.log1p(v.lines.size)*2-Math.abs(l.km-mid)/mid;if(value>score){best=l;score=value}}
+ let best=null,score=-Infinity;for(const v of candidates.slice(0,40)){await pause();const l=busGraph.route(p,v.p);if(!l||l.km<=0||l.km>hi||stopKey(l.path.at(-1))!==stopKey(v.p)||dist(p,l.path[0])>reach(p))continue;const value=Math.log1p(v.lines.size)*2-l.km/Math.max(1,mid);if(value>score){best=l;score=value}}
  if(best)addRoute(best,tier,n);return Boolean(best);
 }
 await netStage('Obsługa celów podróży',0,workplaces.length);let jobDone=0;for(const h of workplaces){if(next.length>=limit)break;await netStage('Obsługa celów podróży',++jobDone,workplaces.length);if(!workplaceCovered(h))await feeder(h.p,h.n,'secondary')}
