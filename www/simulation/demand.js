@@ -294,9 +294,8 @@ async function enforceMatomi(routes,report){
  if(!dropped){await report('Prawo Matomiego: zachowano '+bad.length+' linii wymaganych dla dostępności');break;}
  await report('Prawo Matomiego: brak dalszych połączeń; odrzucono '+removed+' linii; pozostało '+next.length);
  }
- if(merged||removed){await report('Końcowe przypisanie podróży po prawie Matomiego');await frequencyPlan(next);}
- // Explicit exception: short routes remaining after merging are removed even if they have exclusive coverage.
- while(true){const short=next.filter(l=>l.km<3&&violatesMatomi(l));if(!short.length)break;const rejected=new Set(short);next=next.filter(l=>!rejected.has(l));removed+=short.length;await report('Prawo Matomiego: automatycznie usunięto krótkie linie (<3 km): '+short.map(l=>l.name).join(', '));if(!next.length)break;await frequencyPlan(next);}
+  // Explicit exception: short routes remaining after merging are removed even if they have exclusive coverage.
+ const short=next.filter(l=>l.km<3&&violatesMatomi(l));if(short.length){const rejected=new Set(short);next=next.filter(l=>!rejected.has(l));removed+=short.length;await report('Prawo Matomiego: automatycznie usunięto krótkie linie (<3 km): '+short.map(l=>l.name).join(', '));}if(next.length&&(merged||removed)){await report('Końcowe przypisanie podróży po prawie Matomiego');await frequencyPlan(next);}
  return {routes:next,removed,merged};
 }
 const lineDiagnostics=new WeakMap();
@@ -410,11 +409,10 @@ const mergeNetwork=async()=>{
   const {i,j,m,id}=best,a=next[i],b=next[j],combined={...a,path:m.path,km:m.km,interval:Math.min(a.interval,b.interval)};delete combined.waypoints;
   const trial=next.filter((_,k)=>k!==i&&k!==j).map(clone);trial.push(combined);
   status.textContent='Scalanie '+a.name+' + '+b.name+'; zatwierdzono '+merged;await optDetail(status.textContent);await pause();
-  if(!preservesComponents(networkComponents(next),networkComponents(trial),new Map([[b.name,a.name]]))){rejected.add(id);continue}const missed=await frequencyPlan(trial);if(missed>limit){rejected.add(id);continue}
+  if(!preservesComponents(networkComponents(next),networkComponents(trial),new Map([[b.name,a.name]]))){rejected.add(id);continue}
   next=trial;merged++;if(lines!==original)throw Error('Sieć zmieniono podczas scalania');
  }
- if(merged){optimizationBackup=original;lines=next;saveNet();renderNet()}
- const missed=await frequencyPlan(next);status.textContent='Scalanie: '+original.length+' → '+next.length+' linii; połączono '+merged+' par; dodatkowe podróże bez połączenia: '+Math.max(0,missed-baseline)+' (limit '+(limit-baseline)+'); '+frequencyPlan.summary;
+ let missed=baseline;if(merged){await optDetail('Weryfikacja całej paczki scaleń: '+merged);missed=await frequencyPlan(next);if(missed>limit){await optDetail('Paczka przekracza limit utraty podróży — pomijam scalenia');next=original;merged=0;missed=baseline}else{optimizationBackup=original;lines=next;if(!optimizingAll){await saveNet();renderNet()}}}status.textContent='Scalanie: '+original.length+' → '+next.length+' linii; połączono '+merged+' par; dodatkowe podróże bez połączenia: '+Math.max(0,missed-baseline)+' (limit '+(limit-baseline)+'); '+frequencyPlan.summary;
  }catch(e){status.textContent='Scalanie: '+e.message;console.error(e);throw e}finally{mergeButton.disabled=optimize.disabled=generate.disabled=false;undoOptimize.disabled=!optimizationBackup}
 };
 
