@@ -3,7 +3,12 @@ require dirname(__DIR__).'/auth-session.php';
 header('Content-Type: application/json; charset=utf-8');
 function failnet($code,$msg){http_response_code($code);echo json_encode(['error'=>$msg]);exit;}
 $uid=designer_uid();$method=$_SERVER['REQUEST_METHOD'];
-if($method==='POST'&&(!$uid||empty($_SESSION['csrf'])||!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??'')))failnet(403,'Brak uprawnień');
+if($method==='POST'){
+ if(!$uid)failnet(401,'Brak aktywnej sesji użytkownika');
+ if(empty($_SESSION['csrf']))failnet(403,'Brak tokenu CSRF w sesji');
+ if(empty($_SERVER['HTTP_X_CSRF_TOKEN']))failnet(403,'Brak nagłówka X-CSRF-Token');
+ if(!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']))failnet(403,'Niezgodny token CSRF');
+}
 session_write_close();
 $db=designer_auth_db();if(!$db)failnet(503,'Brak bazy danych');
 function nq($sql,$args=[]){global $db;$r=@pg_query_params($db,$sql,$args);if(!$r)failnet(503,'Błąd bazy sieci');return $r;}
