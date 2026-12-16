@@ -3,7 +3,7 @@ require dirname(__DIR__).'/auth-session.php';
 header('Content-Type: application/json; charset=utf-8');
 function bs_fail($code,$msg){http_response_code($code);echo json_encode(['error'=>$msg]);exit;}
 $uid=designer_uid();$method=$_SERVER['REQUEST_METHOD'];$kind=$_GET['kind']??'';
-if(!in_array($kind,['demand','settings'],true))bs_fail(400,'Nieprawidłowy typ danych');
+if(!in_array($kind,['demand','settings','unserved'],true))bs_fail(400,'Nieprawidłowy typ danych');
 if(!$uid)bs_fail(403,'Zaloguj się');
 if($method==='POST'&&(empty($_SESSION['csrf'])||!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??'')))bs_fail(403,'Brak uprawnień');
 session_write_close();$db=designer_auth_db();if(!$db)bs_fail(503,'Brak bazy');
