@@ -142,3 +142,32 @@ test('poor access still reduces demand only once when no alternative exists',asy
  const r=await assign([x],[trip(a,b)],[[]],undefined,30);
  near(r.direct,76);near(r.lostAccess,24);near(r.unserved,0);
 });
+
+// An edited line retains demand:null even after new assignment, because demand
+// is the proposal's OD estimate, not the actual assignment's validity marker.
+run(source.slice(source.indexOf('function stopEntryPosition('),source.indexOf('function stopEntryName(')));
+run(source.slice(source.indexOf('function currentDirections('),source.indexOf('function stopRelation(')));
+run("const stopKey=p=>p.map(x=>x.toFixed(5)).join(',');");
+test('recalculated edited lines expose both directional stop counts including zero',()=>{
+ const p=[[50,16],[50.01,16]],r=[...p].reverse();
+ context.stopTestLine={path:p,demand:null,dailyBoardings:7,directionSource:JSON.stringify(p),
+  directionVariants:[{path:p,stopPositions:p},{path:r,stopPositions:r}],
+  directionResults:[{stopCounts:{0:[7,0]}},{stopCounts:{1:[0,7]}}]};
+ const counts=(code)=>JSON.stringify(run(code));
+ assert.equal(counts('stopEntryCounts({line:stopTestLine,direction:0,i:0})'),'[7,0]');
+ assert.equal(counts('stopEntryCounts({line:stopTestLine,direction:0,i:1})'),'[0,0]');
+ assert.equal(counts('stopEntryCounts({line:stopTestLine,direction:1,stopIndex:1})'),'[0,7]');
+ assert.equal(counts('stopEntryCounts({line:stopTestLine,direction:1,stopIndex:0})'),'[0,0]');
+ run('stopTestLine.dailyBoardings=0;stopTestLine.directionResults=[{stopCounts:{}},{stopCounts:{}}]');
+ assert.equal(counts('stopEntryCounts({line:stopTestLine,direction:1,stopIndex:0})'),'[0,0]');
+ run('delete stopTestLine.dailyBoardings');
+ assert.equal(run('stopEntryCounts({line:stopTestLine,direction:0,i:0})'),null);
+});
+test('recalculated line with legacy undirected counts and grouped stop popup',()=>{
+ context.stopTestLine={path:[[50,16],[50.01,16]],demand:null,dailyBoardings:3,stopCounts:{0:[3,0],1:[0,3]}};
+ assert.equal(JSON.stringify(run('stopEntryCounts({line:stopTestLine,i:0})')),'[3,0]');
+ const result=run("(()=>{const el={append(x){this.result=x.textContent}};appendStopCounts(el,{entries:[{line:stopTestLine,i:0},{line:stopTestLine,i:1}]});return el.result})()");
+ assert.equal(result,'Wsiada: 3 / dobę · wysiada: 3 / dobę');
+ run('delete stopTestLine.stopCounts;delete stopTestLine.dailyBoardings');
+ assert.equal(run('stopEntryCounts({line:stopTestLine,i:0})'),null);
+});
