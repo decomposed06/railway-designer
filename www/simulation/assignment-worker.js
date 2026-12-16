@@ -88,7 +88,75 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  // Keep it separate from actual journey minutes and apply the demand factor only once.
  const penalty=Number.isFinite(choicePenalty)?Math.max(0,Math.min(120,choicePenalty)):30;
  const walkCost=c=>c.choiceCost??=(c.d*60/4.5+(penalty&&c.factor<1?penalty*-Math.log(Math.max(Number.MIN_VALUE,c.factor)):0));
- const profile={origins:0,od:0,hits:0,scanMs:0,edgeMs:0,lookupMs:0,loadMs:0,edges:0,vertices:0};let unserved=0,unservedAccess=0,lostAccess=0,changed=0,direct=0,lastOrigin=null,layers=[],cache=new Map();
+ // The graph still searches minimum-cost paths; loading is fractional instead of winner-takes-all.
+ // An acceptable alternative may cost up to 8 extra generalized minutes. At identical
+ // boarding/alighting stops, passengers can take the first suitable bus even when
+ // that bus has a long headway. Weight those services by departures/hour and
+ // exponentially discount extra travel/walking cost (5-minute scale).
+ const extraMinutes=8,choiceScale=5,stopKey=p=>p.map(x=>x.toFixed(5)).join(',');
+ const service=p=>p.l.name==null?ids.get(p):String(p.l.name);
+ const headway=p=>Math.max(1,Number(p.l.interval)||30);
+ const atStop=new Map(),positions=new Map();
+ for(const p of plans){const m=new Map();positions.set(p,m);for(const i of p.stops){const k=stopKey(p.l.path[i]);m.set(i,k);if(!atStop.has(k))atStop.set(k,[]);atStop.get(k).push([p,i])}}
+ const stopAt=(p,i)=>positions.get(p).get(i);
+ function weightedOptions(options){
+  if(options.length===1){const x=options[0];return [{...x,share:1,wait:headway(x.leg[0])/2}]}
+  // Take the first acceptable service at a shared stop. For a different
+  // boarding stop, compare its total expected cost, including waiting.
+  const groups=new Map();
+  for(const x of options){const k=stopAt(x.leg[0],x.leg[1]);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(x)}
+  const sets=[];
+  for(const opts of groups.values()){
+   const min=opts.reduce((m,x)=>Math.min(m,x.base),Infinity);
+   let frequency=0,total=0;
+   for(const x of opts){const f=1/headway(x.leg[0]);frequency+=f;x.weight=f*Math.exp(-(x.base-min)/choiceScale);total+=x.weight}
+   const wait=.5/frequency,cost=wait+opts.reduce((n,x)=>n+x.base*x.weight/total,0);
+   sets.push({opts,total,wait,cost});
+  }
+  const min=sets.reduce((m,x)=>Math.min(m,x.cost),Infinity);let total=0;
+  for(const set of sets){set.weight=Math.exp(-(set.cost-min)/choiceScale);total+=set.weight}
+  return sets.flatMap(set=>set.opts.map(x=>({...x,share:set.weight/total*x.weight/set.total,wait:set.wait})));
+ }
+ function directOptions(candidates,best){
+  const [p,i,j]=best.legs[0],a=stopAt(p,i),b=stopAt(p,j),base=best.cost-headway(p)/2;
+  const options=[];
+  for(const x of candidates.values()){
+   const [q,u,v]=x.legs[0],t=x.cost-headway(q)/2;
+   const common=stopAt(q,u)===a&&stopAt(q,v)===b&&Math.abs(t-base)<=extraMinutes;
+   if(x.cost<=best.cost+extraMinutes||common)options.push({leg:x.legs[0],base:t,factor:x.factor});
+  }
+  return weightedOptions(options);
+ }
+ // Also split each leg of the best transfer itinerary at its actual shared stops.
+ // Index only physical stops (not coarse OD cells), so a substitute preserves all
+ // walking links and its direction. Cache a bounded number of stop-pair lookups.
+ const commonPairs=new Map();
+ function commonLegs(a,b){
+  const k=a+'>'+b;
+  if(commonPairs.has(k))return commonPairs.get(k);
+  const ends=new Map();for(const [p,j] of atStop.get(b)||[]){if(!ends.has(p))ends.set(p,[]);ends.get(p).push(j)}
+  const out=[];for(const [p,i] of atStop.get(a)||[])for(const j of ends.get(p)||[]){const t=travel(p,i,j);if(i!==j&&Number.isFinite(t)&&t>0)out.push({leg:[p,i,j],base:t})}
+  if(commonPairs.size>=4096)commonPairs.delete(commonPairs.keys().next().value);
+  commonPairs.set(k,out);return out;
+ }
+ function transferOptions(legs){
+  const required=new Set(legs.map(([p])=>service(p)));
+  const alternatives=legs.map(([p,i,j])=>{
+   const base=travel(p,i,j),name=service(p),bestByService=new Map([[name,{leg:[p,i,j],base}]]);
+   for(const x of commonLegs(stopAt(p,i),stopAt(p,j))){
+    const other=service(x.leg[0]);
+    if(other!==name&&required.has(other))continue;
+    if(Math.abs(x.base-base)>extraMinutes&&x.base+headway(x.leg[0])/2>base+headway(p)/2+extraMinutes)continue;
+    const prev=bestByService.get(other);
+    if(!prev||x.base+headway(x.leg[0])/2<prev.base+headway(prev.leg[0])/2)bestByService.set(other,{...x});
+   }
+   return [...bestByService.values()];
+  });
+  // Do not simulate boarding the same substitute service twice in one itinerary.
+  const uses=new Map();for(const opts of alternatives)for(const x of opts){const name=service(x.leg[0]);uses.set(name,(uses.get(name)||0)+1)}
+  return alternatives.map(opts=>weightedOptions(opts.filter(x=>required.has(service(x.leg[0]))||uses.get(service(x.leg[0]))===1)));
+ }
+ const profile={origins:0,od:0,hits:0,scanMs:0,edgeMs:0,lookupMs:0,loadMs:0,edges:0,vertices:0,splitDirectOD:0,splitTransferOD:0,splitModeOD:0,splitPassengers:0};let unserved=0,unservedAccess=0,lostAccess=0,changed=0,direct=0,lastOrigin=null,layers=[],cache=new Map();
  function choose(a,b){
  if(a!==lastOrigin){profile.origins++;lastOrigin=a;cache.clear();layers=[];let states=new Map();
  const put=(map,p,i,v,legs,originFactor)=>{let m=map.get(p);if(!m)map.set(p,m=new Map());if(!m.has(i)||m.get(i).v>v)m.set(i,{v,i,legs,originFactor})};
@@ -103,9 +171,84 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  profile.edgeMs+=performance.now()-edgeStart;}layers.push(arrivals);states=next;
  }}
  if(cache.has(b)){profile.hits++;return cache.get(b)}profile.od++;const lookupStart=performance.now();let best=null,cost=Infinity;
- const destination=byCell.get(b)||[];for(const layer of layers)for(const y of destination){const e=layer.get(ids.get(y.p))?.get(y.i);if(!e)continue;const v=e.v+travel(y.p,e.i,y.i)+walkCost(y);if(v<cost){cost=v;best={legs:[...e.legs,[y.p,e.i,y.i]],factor:e.originFactor*y.factor}}}
- profile.lookupMs+=performance.now()-lookupStart;cache.set(b,best);return best
+  const destination=byCell.get(b)||[],directCandidates=new Map();
+  for(let depth=0;depth<layers.length;depth++)for(const y of destination){
+   const e=layers[depth].get(ids.get(y.p))?.get(y.i);if(!e)continue;
+   const v=e.v+travel(y.p,e.i,y.i)+walkCost(y);if(!Number.isFinite(v))continue;
+   const name=depth===0?service(y.p):null,previous=depth===0?directCandidates.get(name):null;
+   if(v<cost||(depth===0&&(!previous||v<previous.cost))){
+    const candidate={legs:[...e.legs,[y.p,e.i,y.i]],factor:e.originFactor*y.factor,cost:v};
+    if(depth===0&&(!previous||v<previous.cost))directCandidates.set(name,candidate);
+    if(v<cost){cost=v;best=candidate}
+   }
+  }
+  let choice=null;
+  if(best){
+   let directSet=null,transferSet=null,directShare=0;
+   if(best.legs.length===1){directSet=directOptions(directCandidates,best);directShare=1}
+   else{
+    transferSet=transferOptions(best.legs);
+    // Compare a direct service set against the fastest transfer path when the
+    // latter won the original search. Never add a needless, slower transfer
+    // to an already competitive direct journey.
+    const bestDirect=[...directCandidates.values()].reduce((x,y)=>!x||y.cost<x.cost?y:x,null);
+    if(bestDirect){
+     const opts=directOptions(directCandidates,bestDirect);
+     const directCost=opts.reduce((m,x)=>Math.min(m,x.base+x.wait),Infinity);
+     let transferCost=best.cost;
+     for(let k=0;k<best.legs.length;k++){
+      const leg=best.legs[k];transferCost-=headway(leg[0])/2+travel(...leg);
+      transferCost+=transferSet[k].reduce((n,x)=>n+x.share*(x.wait+x.base),0);
+     }
+     const extra=directCost-transferCost;
+     if(extra<=0){directSet=opts;directShare=1;transferSet=null}
+     else if(extra<=extraMinutes){directSet=opts;const w=Math.exp(-extra/choiceScale);directShare=w/(1+w)}
+    }
+   }
+   const sharedDirect=directSet?.length>1,sharedTransfer=transferSet?.some(x=>x.length>1),mixed=directShare>0&&directShare<1;
+   if(sharedDirect)profile.splitDirectOD++;if(sharedTransfer)profile.splitTransferOD++;if(mixed)profile.splitModeOD++;
+   choice={directSet,transferSet,directShare,factor:best.factor,split:sharedDirect||sharedTransfer||mixed};
+  }
+  profile.lookupMs+=performance.now()-lookupStart;cache.set(b,choice);return choice
  }
- const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:key(f.a)})).sort((a,b)=>a.ak.localeCompare(b.ak));for(const f of orderedFlows){if(++flowDone%250===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=f.ak,b=key(f.b);if(a===b)continue;let n=f.n*share;const choice=choose(a,b);if(!choice){unserved+=n;if(!byCell.has(a)||!byCell.has(b))unservedAccess+=n;missedFlows.push({a:f.a,b:f.b,n,kind:f.kind,hour:f.hour,reason:!byCell.has(a)&&!byCell.has(b)?'both':!byCell.has(a)?'origin':!byCell.has(b)?'destination':'connection',originLines:[...new Set((byCell.get(a)||[]).map(y=>y.p.l.name))],destinationLines:[...new Set((byCell.get(b)||[]).map(y=>y.p.l.name))],originWalkKm:byCell.has(a)?(byCell.get(a)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null,destinationWalkKm:byCell.has(b)?(byCell.get(b)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null});continue}const best=choice.legs;const accepted=n*choice.factor;lostAccess+=n-accepted;n=accepted;const loadStart=performance.now();if(best.length>1)changed+=n;else direct+=n;let minutes=f.hour*60;for(const [p,i,j] of best){p.dailyBoardings+=n;p.stopCounts??={};(p.stopCounts[i]??=[0,0])[0]+=n;(p.stopCounts[j]??=[0,0])[1]+=n;const d=p.diag;d[best.length>1?'transfer':'direct']+=n;d.purposes[f.kind]=(d.purposes[f.kind]||0)+n;const dk=[a,b,f.kind].join('|');let v=d.od.get(dk);if(!v){v={a:f.a,b:f.b,kind:f.kind,i,j,n:0};d.od.set(dk,v)}v.n+=n;if(f.kind==='work'){for(const k of new Set([a,b]))d.jobs.set(k,(d.jobs.get(k)||0)+n)}minutes+=p.l.interval/2;const hour=Math.floor(minutes/60)%24,load=p.loads[hour*2+(p.l.circular?0:i>j?1:0)];if(p.l.circular&&i>j){load[i]+=n;load[p.l.path.length-1]-=n;load[0]+=n;load[j]-=n}else{load[Math.min(i,j)]+=n;load[Math.max(i,j)]-=n;}minutes+=travel(p,i,j)+3}profile.loadMs+=performance.now()-loadStart}
+ const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:key(f.a)})).sort((a,b)=>a.ak.localeCompare(b.ak));for(const f of orderedFlows){if(++flowDone%250===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=f.ak,b=key(f.b);if(a===b)continue;let n=f.n*share;const choice=choose(a,b);if(!choice){unserved+=n;if(!byCell.has(a)||!byCell.has(b))unservedAccess+=n;missedFlows.push({a:f.a,b:f.b,n,kind:f.kind,hour:f.hour,reason:!byCell.has(a)&&!byCell.has(b)?'both':!byCell.has(a)?'origin':!byCell.has(b)?'destination':'connection',originLines:[...new Set((byCell.get(a)||[]).map(y=>y.p.l.name))],destinationLines:[...new Set((byCell.get(b)||[]).map(y=>y.p.l.name))],originWalkKm:byCell.has(a)?(byCell.get(a)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null,destinationWalkKm:byCell.has(b)?(byCell.get(b)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null});continue}const loadStart=performance.now();
+  function board([p,i,j],n,minutes,transfer){
+   if(!(n>0))return;
+   p.dailyBoardings+=n;p.stopCounts??={};(p.stopCounts[i]??=[0,0])[0]+=n;(p.stopCounts[j]??=[0,0])[1]+=n;
+   const d=p.diag;d[transfer?'transfer':'direct']+=n;d.purposes[f.kind]=(d.purposes[f.kind]||0)+n;const dk=[a,b,f.kind].join('|');let v=d.od.get(dk);if(!v){v={a:f.a,b:f.b,kind:f.kind,i,j,n:0};d.od.set(dk,v)}v.n+=n;
+   if(f.kind==='work'){for(const k of new Set([a,b]))d.jobs.set(k,(d.jobs.get(k)||0)+n)}
+   const hour=Math.floor(minutes/60)%24,load=p.loads[hour*2+(p.l.circular?0:i>j?1:0)];
+   if(p.l.circular&&i>j){load[i]+=n;load[p.l.path.length-1]-=n;load[0]+=n;load[j]-=n}else{load[Math.min(i,j)]+=n;load[Math.max(i,j)]-=n;}
+  }
+  let accepted=0;
+  if(choice.directSet){
+   let directAccepted=0;
+   for(const x of choice.directSet){const portion=n*choice.directShare*x.share*x.factor;directAccepted+=portion;board(x.leg,portion,f.hour*60+x.wait,false)}
+   direct+=directAccepted;accepted+=directAccepted;
+  }
+  if(choice.transferSet){
+   const transferAccepted=n*(1-choice.directShare)*choice.factor;changed+=transferAccepted;accepted+=transferAccepted;
+   if(choice.transferSet.every(opts=>opts.length===1)){
+    let minutes=f.hour*60;
+    for(const [x] of choice.transferSet){minutes+=x.wait;board(x.leg,transferAccepted,minutes,true);minutes+=travel(...x.leg)+3}
+   }else{
+    // Same physical transfer stops: carry the entire accepted demand over every leg.
+    // Preserve the hourly arrival distribution rather than replicate passengers.
+    let arrivals=new Map([[f.hour*60,transferAccepted]]);
+    for(const opts of choice.transferSet){
+     const next=new Map();
+     for(const [minutes,amount] of arrivals)for(const x of opts){
+      const portion=amount*x.share,t=minutes+x.wait;
+      board(x.leg,portion,t,true);
+      // Bucket by minute to bound the number of states even with several shared legs.
+      const arrival=Math.round(t+travel(...x.leg)+3);next.set(arrival,(next.get(arrival)||0)+portion);
+     }
+     arrivals=next;
+    }
+   }
+  }
+  lostAccess+=Math.max(0,n-accepted);if(choice.split)profile.splitPassengers+=accepted;
+  profile.loadMs+=performance.now()-loadStart}
+
 
 Object.assign(profile,byCell.stats?.()||{});const output=plans.map(p=>({dailyBoardings:p.dailyBoardings,stopCounts:p.stopCounts,diag:p.diag,loads:p.loads}));self.postMessage({done:true,plans:output,direct,changed,unserved,unservedAccess,lostAccess,missedFlows,profile},output.flatMap(p=>p.loads.map(a=>a.buffer)))}catch(e){self.postMessage({error:e.message})}};

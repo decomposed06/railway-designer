@@ -196,3 +196,59 @@ test('NMT elevation adds walking effort and missing heights do not invent elevat
  near(run('effectiveWalkDistance(.5,100,150)'),.8);
  near(run('effectiveWalkDistance(.5,100,null)'),.5);
 });
+
+// Common-line assignment: one demand is distributed, never duplicated.
+const directPlan=(name,interval,pts=[a,b],originFactor=1,destinationFactor=1)=>{
+ const x=plan(name,pts,[[key(a),0,0,originFactor],[key(b),pts.length-1,0,destinationFactor]]);
+ x.l.interval=interval;x.stops=[0,pts.length-1];return x;
+};
+test('two equivalent lines split a common OD equally, independent of order',async()=>{
+ for(const names of [['17','43'],['43','17']]){
+  const r=await assign(names.map(n=>directPlan(n,30)),[trip(a,b),trip(a,b,20)],[[],[]]);
+  near(r.direct,120);near(r.plans[0].dailyBoardings,60);near(r.plans[1].dailyBoardings,60);
+  for(const p of r.plans){near(p.stopCounts[0][0],60);near(p.stopCounts[1][1],60);near(p.loads[16][0],60);near(p.loads[16][1],-60)}
+  near(r.lostAccess,0);assert.equal(r.profile.splitDirectOD,1);near(r.profile.splitPassengers,120);
+ }
+});
+test('shared stops use proportional frequency even for a sparse parallel service',async()=>{
+ const r=await assign([directPlan('Fast',15),directPlan('Regular',30),directPlan('Rare',120)], [trip(a,b,130)],[[],[],[]]);
+ near(r.direct,130);near(r.plans[0].dailyBoardings,80);near(r.plans[1].dailyBoardings,40);near(r.plans[2].dailyBoardings,10);
+});
+test('a substantial detour is not rewarded just for sharing terminal stops',async()=>{
+ const slow=directPlan('Slow',30,[a,[50.05,16.05],b]);
+ const r=await assign([directPlan('Direct',30),slow],[trip(a,b)],[[],[]]);
+ near(r.plans[0].dailyBoardings,100);near(r.plans[1].dailyBoardings,0);
+});
+test('similar but different stop pairs compete; walking loss remains conserved',async()=>{
+ const other=directPlan('Other',15,[[50,16.001],[50.02,16.001]],.95,.95);
+ other.cells=[[key(a),0,.1,.95],[key(b),1,.1,.95]];
+ const result=await assign([directPlan('Local',15),other],[trip(a,b)],[[],[]],undefined,30);
+ assert.ok(result.plans[0].dailyBoardings>result.plans[1].dailyBoardings);
+ assert.ok(result.plans[1].dailyBoardings>0);
+ near(result.plans[0].dailyBoardings+result.plans[1].dailyBoardings,result.direct);
+ near(result.direct+result.lostAccess,100);
+});
+test('direction variants of one service are not counted as extra departures',async()=>{
+ const r=await assign([directPlan('A',30),directPlan('A',30),directPlan('B',30)], [trip(a,b)],[[],[],[]]);
+ near(r.plans[0].dailyBoardings+r.plans[1].dailyBoardings,50);near(r.plans[2].dailyBoardings,50);
+});
+test('common legs of a transfer itinerary split without inventing extra journeys or reverse travel',async()=>{
+ const x=plan('A',[a,b],[[key(a),0,0,1]]),y=plan('B',[a,b],[[key(a),0,0,1]]),
+ z=plan('C',[b,c],[[key(c),1,0,1]]),w=plan('D',[b,c],[[key(c),1,0,1]]),
+ reverse=plan('Reverse',[b,a],[]);
+ x.l.interval=15;y.l.interval=30;z.l.interval=30;w.l.interval=30;
+ const r=await assign([x,y,z,w,reverse],[trip(a,c,120)],[[1,2,0,0,1,3,0,0],[1,2,0,0,1,3,0,0],[],[],[]]);
+ near(r.changed,120);near(r.direct,0);near(r.plans[0].dailyBoardings,80);near(r.plans[1].dailyBoardings,40);
+ near(r.plans[2].dailyBoardings,60);near(r.plans[3].dailyBoardings,60);near(r.plans[4].dailyBoardings,0);
+ near(r.lostAccess,0);near(r.profile.splitPassengers,120);assert.equal(r.profile.splitTransferOD,1);
+});
+test('a competitive direct alternative gets passengers even when a transfer is initially faster',async()=>{
+ const direct=plan('Direct',[a,c],[[key(a),0,0,1],[key(c),1,0,1]]);direct.l.interval=30;
+ const feeder=plan('Feeder',[a,b],[[key(a),0,0,1]]),main=plan('Main',[b,c],[[key(c),1,0,1]]);
+ feeder.l.interval=10;main.l.interval=10;
+ const r=await assign([direct,feeder,main],[trip(a,c,100)],[[],[1,2,0,0],[]]);
+ assert.ok(r.direct>0&&r.changed>r.direct);
+ near(r.direct+r.changed+r.lostAccess,100);
+ near(r.plans[0].dailyBoardings,r.direct);near(r.plans[1].dailyBoardings,r.changed);near(r.plans[2].dailyBoardings,r.changed);
+ assert.equal(r.profile.splitModeOD,1);
+});
