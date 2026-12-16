@@ -89,11 +89,11 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  const penalty=Number.isFinite(choicePenalty)?Math.max(0,Math.min(120,choicePenalty)):30;
  const walkCost=c=>c.choiceCost??=(c.d*60/4.5+(penalty&&c.factor<1?penalty*-Math.log(Math.max(Number.MIN_VALUE,c.factor)):0));
  // The graph still searches minimum-cost paths; loading is fractional instead of winner-takes-all.
- // An acceptable alternative may cost up to 8 extra generalized minutes. At identical
+ // An acceptable alternative may cost up to 15 extra generalized minutes. At identical
  // boarding/alighting stops, passengers can take the first suitable bus even when
  // that bus has a long headway. Weight those services by departures/hour and
  // exponentially discount extra travel/walking cost (5-minute scale).
- const extraMinutes=8,choiceScale=5,stopKey=p=>p.map(x=>x.toFixed(5)).join(',');
+ const extraMinutes=15,choiceScale=5,stopKey=p=>p.map(x=>x.toFixed(5)).join(',');
  const service=p=>p.l.name==null?ids.get(p):String(p.l.name);
  const headway=p=>Math.max(1,Number(p.l.interval)||30);
  const atStop=new Map(),positions=new Map();
