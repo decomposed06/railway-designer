@@ -17,12 +17,17 @@ $r=$uid?nq('SELECT revision,lines FROM designer.bus_network_versions WHERE user_
 $row=pg_fetch_assoc($r);echo json_encode($row?['revision'=>(int)$row['revision'],'lines'=>json_decode($row['lines'])]:['revision'=>0,'lines'=>null]);exit;}
 if($method!=='POST')failnet(405,'Method not allowed');
 $raw=file_get_contents('php://input',false,null,0,32000001);if(strlen($raw)>32000000)failnet(413,'Sieć za duża');
-$x=json_decode($raw,true);if(!is_array($x)||!is_int($x['revision']??null)||(!isset($x['patch'])&&(!is_array($x['lines']??null)||!array_is_list($x['lines']))))failnet(400,'Nieprawidłowa sieć');
+$x=json_decode($raw,true);if(!is_array($x)||!is_int($x['revision']??null)||(!isset($x['append'])&&!isset($x['patch'])&&(!is_array($x['lines']??null)||!array_is_list($x['lines']))))failnet(400,'Nieprawidłowa sieć');
+$append=isset($x['append']);if($append&&(!is_array($x['append'])||!array_is_list($x['append'])||!count($x['append'])||isset($x['patch'])||!empty($x['published'])))failnet(400,'Nieprawidłowe dodawanie linii');
 $patch=isset($x['patch']);if($patch&&(!is_array($x['patch'])||!count($x['patch'])||!empty($x['published'])))failnet(400,'Nieprawidłowa aktualizacja');
-foreach(($patch?$x['patch']:$x['lines']) as $l){if(!is_array($l)||!isset($l['name'],$l['path'])||!is_array($l['path'])||count($l['path'])<2)failnet(400,'Nieprawidłowa linia');}
+foreach(($append?$x['append']:($patch?$x['patch']:$x['lines'])) as $l){if(!is_array($l)||!isset($l['name'],$l['path'])||!is_array($l['path'])||count($l['path'])<2)failnet(400,'Nieprawidłowa linia');}
 nq('BEGIN');nq('SELECT pg_advisory_xact_lock(83421,$1)',[$uid]);
 $row=pg_fetch_assoc(nq('SELECT COALESCE(max(revision),0) AS rev FROM designer.bus_network_versions WHERE user_id=$1',[$uid]));
 $rev=(int)$row['rev'];if($rev!==$x['revision']){nq('ROLLBACK');failnet(409,'Sieć zmieniona na innym komputerze. Zachowaj lokalną kopię i odśwież stronę.');}
+if($append){
+ if(!$rev){nq('ROLLBACK');failnet(409,'Brak zapisanej sieci');}
+ nq('INSERT INTO designer.bus_network_versions(user_id,revision,lines,published) SELECT $1,$2,lines || $3::jsonb,false FROM designer.bus_network_versions WHERE user_id=$1 AND revision=$4',[$uid,$rev+1,json_encode($x['append']),$rev]);nq('COMMIT');echo json_encode(['revision'=>$rev+1]);exit;
+}
 if($patch){
  $row=pg_fetch_assoc(nq('SELECT jsonb_array_length(lines) AS n FROM designer.bus_network_versions WHERE user_id=$1 AND revision=$2',[$uid,$rev]));
  foreach($x['patch'] as $i=>$l){if(!is_int($i)||$i<0||$i>=(int)($row['n']??0)){nq('ROLLBACK');failnet(400,'Nieprawidłowy indeks linii');}}
