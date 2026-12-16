@@ -106,3 +106,23 @@ test('spatial index does not keep unbounded cached candidates',()=>{
  const first=index.stats();index.get('test0');assert.equal(index.stats().accessQueries,first.accessQueries+1);
  assert.ok(index.stats().accessPeakRecords<=2048);
 });
+test('single precomputation packs all stop candidates and reuses them in assignment',async()=>{
+ const x=[50,16],mid=[50.02,16],z=[50.04,16],origin=[50,16+.7/70],dest=[50.04,16+.5/70],far=[50.1,16];
+ const coords=new Map([origin,dest,far].map(p=>[key(p),p]));
+ const access={points:[...coords],curve:[[0,100],[300,100],[500,95],[700,80],[900,60],[1200,35],[1500,15],[2000,0]]};
+ const make=()=>[plan('A',[x,mid],[]),plan('B',[mid,z],[])].map(({l,stops})=>({l,stops}));
+ let response;const self={postMessage:m=>{if(m.done||m.error)response=m}};vm.runInNewContext(worker,{self,performance});
+ await self.onmessage({data:{plans:make(),access,buildAccess:true}});
+ assert.ok(response.done);const packed=response.access;assert.ok(packed.slabs.length);assert.equal(packed.offsets.length,4);assert.equal(packed.offsets[3],packed.records);
+ const trips=[trip(origin,dest),trip(origin,far)],edges=[[1,1,0,0],[]];
+ const lazy=await assign(make(),trips,edges,access),precomputed=await assign(make(),trips,edges,packed);
+ for(const k of ['direct','changed','unserved','lostAccess','unservedAccess'])near(precomputed[k],lazy[k]);
+ near(precomputed.plans[0].dailyBoardings,76);near(precomputed.plans[1].dailyBoardings,76);
+});
+test('packed index respects memory cap and can fall back without dropping journeys',async()=>{
+ const x=[50,16],mid=[50.02,16];
+ const access={points:[[key(x),x]],curve:[[0,100],[2000,0]],maxBytes:1};
+ let response;const self={postMessage:m=>{if(m.done||m.error)response=m}};vm.runInNewContext(worker,{self,performance,SharedArrayBuffer:undefined});
+ await self.onmessage({data:{plans:[{l:{path:[x,mid]},stops:[0,1]}],access,buildAccess:true}});
+ assert.ok(response.done);assert.equal(response.access,null);
+});

@@ -15,7 +15,30 @@ function spatialAccessIndex(plans,access){
  }
  return {get,has:k=>get(k).length>0,stats:()=>({accessQueries:queries,accessHits:hits,accessPeakRecords:peak})};
 }
-self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures,access}})=>{try{const started=performance.now();const tick=async(label,n,total)=>{const elapsed=(performance.now()-started)/1000;self.postMessage({progress:true,label,n,total,elapsed})};
+// Pack once on a dedicated worker. Fixed-size slabs avoid a temporary giant JS array.
+const ACCESS_SLAB=32768;
+function accessBuffer(bytes){return typeof SharedArrayBuffer==='function'?new SharedArrayBuffer(bytes):new ArrayBuffer(bytes)}
+async function packAccess(plans,access,tick){
+ const index=spatialAccessIndex(plans,access),keys=access.points.map(([k])=>k),offsets=new Uint32Array(accessBuffer((keys.length+1)*4)),slabs=[],ids=new Map(plans.map((p,i)=>[p,i]));
+ const stops=[],stopIds=plans.map(()=>new Map());for(const [p,plan] of plans.entries())for(const i of plan.stops){stopIds[p].set(i,stops.length);stops.push([p,i])}
+ let records=0;for(let i=0;i<keys.length;i++){for(const c of index.get(keys[i])){if(records===0xffffffff)throw Error('Zbyt wiele dojść do przystanków');const local=records%ACCESS_SLAB;
+  if(!local){if(offsets.byteLength+(slabs.length+1)*ACCESS_SLAB*20>(access.maxBytes||128*1048576))return null;slabs.push({stop:new Uint32Array(accessBuffer(ACCESS_SLAB*4)),distance:new Float64Array(accessBuffer(ACCESS_SLAB*8)),factor:new Float64Array(accessBuffer(ACCESS_SLAB*8))})}
+  const slab=slabs.at(-1);slab.stop[local]=stopIds[ids.get(c.p)].get(c.i);slab.distance[local]=c.d;slab.factor[local]=c.factor;records++}offsets[i+1]=records;
+  if((i+1)%250===0||i+1===keys.length)await tick('Dostępność komórek podróży',i+1,keys.length)}
+ return {keys,offsets,slabs,stops,records,bytes:offsets.byteLength+slabs.length*ACCESS_SLAB*20};
+}
+function packedAccessIndex(plans,access){
+ const ids=new Map(access.keys.map((k,i)=>[k,i])),cache=new Map();let records=0,peak=0,queries=0,hits=0;
+ function get(k){
+  if(cache.has(k)){const v=cache.get(k);cache.delete(k);cache.set(k,v);hits++;return v}
+  queries++;const id=ids.get(k),out=[];if(id!==undefined)for(let i=access.offsets[id];i<access.offsets[id+1];i++){const slab=access.slabs[Math.floor(i/ACCESS_SLAB)],j=i%ACCESS_SLAB,[p,stop]=access.stops[slab.stop[j]];out.push({p:plans[p],i:stop,d:slab.distance[j],factor:slab.factor[j]})}
+  while(cache.size&&(cache.size>=2048||records+out.length>100000)){const k=cache.keys().next().value;records-=cache.get(k).length;cache.delete(k)}
+  if(out.length<=100000){cache.set(k,out);records+=out.length;peak=Math.max(peak,records)}return out;
+ }
+ return {get,has:k=>{const i=ids.get(k);return i!==undefined&&access.offsets[i+1]>access.offsets[i]},stats:()=>({accessQueries:queries,accessHits:hits,accessPeakRecords:peak})};
+}
+self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures,access,buildAccess}})=>{try{const started=performance.now();const tick=async(label,n,total)=>{const elapsed=(performance.now()-started)/1000;self.postMessage({progress:true,label,n,total,elapsed})};
+ if(buildAccess){const packed=await packAccess(plans,access,tick);if(!packed){self.postMessage({done:true,access:null});return}const buffers=[packed.offsets.buffer,...packed.slabs.flatMap(s=>[s.stop.buffer,s.distance.buffer,s.factor.buffer])].filter(b=>b instanceof ArrayBuffer);self.postMessage({done:true,access:packed},buffers);return}
  if(buildOnly){
  const bins=new Map(),edges=plans.map(()=>[]);for(let p=0;p<plans.length;p++){const l=plans[p];for(const i of l.stops){const k=key(l.l.path[i]);if(!bins.has(k))bins.set(k,[]);bins.get(k).push([p,i])}}
  const nodes=[],ids=new Map(),spatial=new Map();
@@ -27,7 +50,7 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  const packed=edges.map(e=>{const buffer=typeof SharedArrayBuffer==='function'?new SharedArrayBuffer(e.length*8):new ArrayBuffer(e.length*8);const a=new Float64Array(buffer);a.set(e);return a});self.postMessage({done:true,geometry:packed});return
  }
  const legacyCells=new Map();for(const p of plans){p.km=[0];for(let i=1;i<p.l.path.length;i++)p.km.push(p.km[i-1]+dist(p.l.path[i-1],p.l.path[i]));const v=p.l.directionSource===JSON.stringify(p.l.path)?p.l.directionVariants:null;p.directionKm=v?.map((x,d)=>{if(!x?.path?.length)return null;const m={};if(x.stopKm?.length===p.stops.length){p.stops.forEach((i,j)=>m[i]=x.stopKm[d?p.stops.length-1-j:j]);return m}const total=p.km.at(-1);for(const i of p.stops)m[i]=total>0?x.km*(d?1-p.km[i]/total:p.km[i]/total):0;return m});if(!access)for(const [k,i,d=0,factor=1] of p.cells||[]){if(!legacyCells.has(k))legacyCells.set(k,[]);legacyCells.get(k).push({p,i,d,factor})}}
- const byCell=access?spatialAccessIndex(plans,access):legacyCells;
+ const byCell=access?(access.slabs?packedAccessIndex(plans,access):spatialAccessIndex(plans,access)):legacyCells;
  for(const p of plans){p.dailyBoardings=0;p.diag={direct:0,transfer:0,purposes:{},od:new Map(),jobs:new Map(),hours:[],peak:null};p.loads=Array.from({length:48},()=>new Float64Array(p.l.path.length+1));}
  const travel=(p,i,j)=>{if(i===j)return 0;if(p.l.circular){const m=p.directionKm?.[0]||p.km,km=p.directionKm?.[0]?p.l.directionVariants[0].km:p.km.at(-1);if(!km)return Infinity;return ((m[j]-m[i]+km)%km)*2.4}const d=i>j?1:0;if(p.l.oneWay&&d)return Infinity;if(p.directionKm){const m=p.directionKm[d];return m?Math.abs(m[i]-m[j])*2.4:Infinity}return Math.abs(p.km[i]-p.km[j])*2.4};const edgesByStop=geometry.map(edges=>{const m=new Map();for(let z=0;z<edges.length;z+=4){const i=edges[z];if(!m.has(i))m.set(i,[]);m.get(i).push(z)}return m});const ids=new Map(plans.map((p,i)=>[p,i])),wait=plans.map(p=>Math.max(1,Number(p.l.interval)||30)/2);
  const profile={origins:0,od:0,hits:0,scanMs:0,edgeMs:0,lookupMs:0,loadMs:0,edges:0,vertices:0};let unserved=0,unservedAccess=0,lostAccess=0,changed=0,direct=0,lastOrigin=null,layers=[],cache=new Map();
