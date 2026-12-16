@@ -5,8 +5,14 @@ const vm=require('node:vm');
 const path=require('node:path');
 const ctx=vm.createContext({});
 const run=s=>vm.runInContext(s,ctx);
-run("const stopKey=p=>p.map(x=>x.toFixed(5)).join(',');const lineStops=l=>l.stops;const currentDirections=l=>l.directionVariants||null;");
+
 run(fs.readFileSync(path.join(__dirname,'../www/simulation/reports.js'),'utf8'));
+// Production demand.js defines these inside a private IIFE, not globally.
+run(`const {rptNetworkStops,rptDirectionData,rptSegmentLoads,rptLinePeak,rptCompare}=(()=>{
+ const stopKey=p=>p.map(x=>x.toFixed(5)).join(','),lineStops=l=>l.stops,currentDirections=l=>l.directionVariants||null;
+ return createSimulationReports({stopKey,lineStops,currentDirections});
+})();`);
+assert.equal(run('typeof currentDirections'),'undefined');
 const a=[50,16],b=[50.01,16],c=[50.02,16],b2=[50.012,16.002];
 const load=(n,arr)=>Array.from({length:48},(_,h)=>h===n?arr:[0,0,0,0]);
 const make=()=>({

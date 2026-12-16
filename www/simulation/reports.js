@@ -1,5 +1,8 @@
-/* Reporting UI and direction-aware load profiles. Loaded before demand.js;
-   all simulation state is read only when a report is opened. */
+/* Reporting module. The simulator lives in an async IIFE, so dependencies
+   are injected explicitly rather than assumed to be global. Mutable network
+   state is obtained through getters at the time the report is opened. */
+function createSimulationReports({currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key,map,L,getLines,getReports}){
+
 const rptLabels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',tourism:'Turystyka i kultura'};
 const rptColors=['#2563eb','#0f766e','#c2410c','#7c3aed','#be123c','#475569'];
 const rptNum=n=>n==null||!Number.isFinite(Number(n))?'—':Number(n).toLocaleString('pl-PL',{maximumFractionDigits:1});
@@ -99,7 +102,7 @@ function rptFocus(win,{paths=[],points=[],title='',detail=''}){
  popup.on('remove',()=>{layer.remove();if(rptMapLayer===layer)rptMapLayer=null;if(!returning)win.dispose(false)});popup.openOn(map);
 }
 function rptLineLink(win,name,analysis=false){
- const l=lines.find(x=>String(x.name)===String(name));if(!l)return rptEl('span',String(name)+' (brak w projekcie)','rpt-muted');
+ const l=getLines().find(x=>String(x.name)===String(name));if(!l)return rptEl('span',String(name)+' (brak w projekcie)','rpt-muted');
  const b=rptButton(analysis?'Analiza':String(name),()=>{
   if(analysis){showReportLine(l,win);return}
   const paths=(currentDirections(l)||[{path:l.path}]).filter(Boolean).map(v=>v.path);
@@ -139,7 +142,7 @@ function rptBars(parent,title,rows,labels=['Teraz'],max=null){
 }
 function rptDownload(name,data,type='application/json'){const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function openNetworkReport(){
- const saved=latestReport,old=previousReport,current=networkReport(lines,saved?.assignment||null),prior=new Map((old?.rows||[]).map(r=>[String(r.name),r]));
+ const lines=getLines(),{latestReport:saved,previousReport:old}=getReports(),current=networkReport(lines,saved?.assignment||null),prior=new Map((old?.rows||[]).map(r=>[String(r.name),r]));
  const dated=saved?.date&&saved.rows?.length===current.rows.length&&current.rows.every(r=>{const s=saved.rows.find(x=>String(x.name)===String(r.name));return s&&['boarding','peak','km','interval','type','buses'].every(k=>s[k]===r[k])});
  if(dated)current.date=saved.date;else current.assignment=null;
  const win=rptWindow('Raport sieci',dated?'Wynik: '+new Date(current.date).toLocaleString('pl-PL'):'Bieżący projekt · ostatni raport może nie odpowiadać zmianom w sieci');
@@ -219,4 +222,7 @@ function showReportLine(line,parent=null){
  const jobs=win.section('Miejsca pracy'),jobInfo=rptEl('p','Wczytywanie nazw zakładów…','rpt-muted');jobs.append(jobInfo);
  const jobsTable=rptTable(jobs,[C('Zakład / komórka',r=>r.name,r=>r.p?rptPoint(win,r.p,r.name):r.name),C('Wsiadania/dobę',r=>r.n)],[],{sort:1,desc:true});
  fetch('/api/workplaces.php').then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json()}).then(data=>{const by=new Map();for(const f of data.features||[]){if(f.geometry?.type!=='Point')continue;const p=[f.geometry.coordinates[1],f.geometry.coordinates[0]],k=key(p);if(!by.has(k))by.set(k,[]);by.get(k).push({p,name:f.properties?.name||f.id})}jobsTable.setRows(d.jobs.map(v=>{const list=by.get(v.k)||[];return {...v,name:list.map(x=>x.name).join(', ')||v.k,p:list.length===1?list[0].p:null}}));jobInfo.textContent='Nazwy dopasowane do komórek modelu; przy kilku obiektach w komórce nie wskazujemy jednego zakładu jako celu.'}).catch(e=>{jobInfo.textContent='Nie wczytano nazw zakładów: '+e.message;jobsTable.setRows(d.jobs.map(v=>({...v,name:v.k})))});
+}
+
+ return {rptNetworkStops,openNetworkReport,showReportLine,rptDirectionData,rptSegmentLoads,rptLinePeak,rptCompare};
 }
