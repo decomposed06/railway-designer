@@ -48,3 +48,33 @@ test('transfer retains actual initial stop factor, applies final factor once',as
  const r=await assign([x,y],[trip(a,c)],[[1,1,0,0],[]]);
  near(r.changed,48);near(r.lostAccess,52);near(r.unserved,0);near(r.plans[0].dailyBoardings,48);near(r.plans[1].dailyBoardings,48);
 });
+
+// Footprints and nearest-stop coverage are independent of demand generation.
+run(source.slice(source.indexOf('function buildCoverageGraph('),source.indexOf('async function paintBuildingCoverage(')));
+run('const key=p=>cell(p).join(",");');
+test('building footprint centroid, bounds and multipolygon; ignore roads',()=>{
+ const shape={properties:{categories:['building']},geometry:{type:'Polygon',coordinates:[[[16,50],[16.002,50],[16.002,50.002],[16,50.002],[16,50]]]}};
+ context.shape=shape;
+ const b=run('coverageBuildingGeometry(shape)');near(b.point[0],50.001);near(b.point[1],16.001);
+ near(b.west,16);near(b.north,50.002);
+ shape.geometry={type:'MultiPolygon',coordinates:[shape.geometry.coordinates,[[[17,51],[17.0001,51],[17,51.0001],[17,51]]]]};
+ const multi=run('coverageBuildingGeometry(shape)');near(multi.point[0],50.001);near(multi.east,17.0001);
+ shape.properties.categories=['road'];assert.equal(run('coverageBuildingGeometry(shape)'),null);
+});
+test('nearest stop along walking network and disconnected building',async()=>{
+ const road=(coords)=>({properties:{tags:{highway:'footway'}},geometry:{type:'LineString',coordinates:coords}});
+ context.features=[road([[0,0],[.01,0],[.02,0]]),road([[.04,0],[.05,0]])];
+ run('const graph=buildCoverageGraph(features);');
+ // 0.02 longitude is about 1.4 km; two stops at opposite ends.
+ const ds=await run('graph.distances([[0,0],[0,.02]],2)');
+ context.ds=ds;
+ const factor=point=>{context.point=point;return run('coverageFactor(graph.snap(point,.15),ds,walkingAccessModel())')};
+ near(factor([0,0]),1);near(factor([0,.01]),.8);near(factor([0,.02]),1);near(factor([0,.04]),0);
+ near(factor([.01,.01]),0);
+ const empty=await run('graph.distances([],2)');context.ds=empty;near(factor([0,0]),0);
+});
+test('heatmap endpoints are red, yellow and green',()=>{
+ assert.equal(run('coverageColor(0)'),'rgb(220,38,38)');
+ assert.equal(run('coverageColor(.5)'),'rgb(234,179,8)');
+ assert.equal(run('coverageColor(1)'),'rgb(22,163,74)');
+});
