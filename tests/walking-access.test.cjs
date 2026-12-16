@@ -28,10 +28,10 @@ test('editable and validated; assignment uses curve independently of stop densit
 const key=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)].join(',');
 const a=[50,16],b=[50.02,16],c=[50.04,16],d=[50.06,16],e=[50.08,16];
 const plan=(name,pts,cells)=>({l:{name,path:pts,oneWay:true,interval:10},stops:[0,1],cells,dailyBoardings:0,diag:{direct:0,transfer:0,purposes:{},od:new Map(),jobs:new Map()},loads:Array.from({length:48},()=>new Float64Array(3))});
-async function assign(plans,flows,geometry){
+async function assign(plans,flows,geometry,access){
  let result;const self={postMessage:m=>{if(m.done||m.error)result=m}};
  vm.runInNewContext(worker,{self,performance});
- await self.onmessage({data:{plans,flows,geometry,share:1}});
+ await self.onmessage({data:{plans,flows,geometry,share:1,access}});
  if(result.error)throw Error(result.error);return result;
 }
 const trip=(a,b,n=100)=>({a,b,n,hour:8,kind:'work'});
@@ -77,4 +77,32 @@ test('heatmap endpoints are red, yellow and green',()=>{
  assert.equal(run('coverageColor(0)'),'rgb(220,38,38)');
  assert.equal(run('coverageColor(.5)'),'rgb(234,179,8)');
  assert.equal(run('coverageColor(1)'),'rgb(22,163,74)');
+});
+
+
+test('lazy spatial access is equivalent to materialized candidates, including transfers',async()=>{
+ const x=[50,16],mid=[50.02,16],z=[50.04,16],origin=[50,16+.7/70],dest=[50.04,16+.5/70],far=[50.1,16];
+ const coords=new Map([origin,dest,far].map(p=>[key(p),p]));
+ const walking={points:[[0,100],[300,100],[500,95],[700,80],[900,60],[1200,35],[1500,15],[2000,0]],max:2};
+ const make=()=>[plan('A',[x,mid],[]),plan('B',[mid,z],[])];
+ const full=make();
+ for(const p of full){context.inputPlan=p;context.inputPoints=coords;p.cells=run('assignmentAccessCells(inputPlan.l,walkingAccessModel(),inputPoints,inputPlan.stops,new Map())')}
+ const trips=[trip(origin,dest),trip(origin,far)];
+ const edges=[[1,1,0,0],[]];
+ const old=await assign(full,trips,edges);
+ const result=await assign(make().map(({l,stops})=>({l,stops})),trips,edges,{points:[...coords],curve:walking.points});
+ near(result.changed,48+28);near(result.unservedAccess,100);
+ for(const k of ['direct','changed','unserved','lostAccess','unservedAccess'])near(result[k],old[k]);
+ near(result.plans[0].dailyBoardings,old.plans[0].dailyBoardings);
+ assert.ok(!('l' in result.plans[0]));assert.ok(!('cells' in result.plans[0]));
+ assert.ok(result.profile.accessPeakRecords<100001);
+});
+test('spatial index does not keep unbounded cached candidates',()=>{
+ const scope=vm.createContext({});vm.runInContext(worker.slice(0,worker.indexOf('self.onmessage')),scope);
+ scope.p=plan('A',[[50,16],[50.02,16]],[]);
+ scope.access={curve:[[0,100],[2000,0]],points:Array.from({length:3000},(_,i)=>['test'+i,[50,16]])};
+ const index=vm.runInContext('spatialAccessIndex([p],access)',scope);
+ for(let i=0;i<3000;i++)assert.equal(index.get('test'+i).length,1);
+ const first=index.stats();index.get('test0');assert.equal(index.stats().accessQueries,first.accessQueries+1);
+ assert.ok(index.stats().accessPeakRecords<=2048);
 });
