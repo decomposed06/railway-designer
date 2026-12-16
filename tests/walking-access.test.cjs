@@ -8,7 +8,7 @@ const source=fs.readFileSync(path.join(dir,'demand.js'),'utf8');
 const worker=fs.readFileSync(path.join(dir,'assignment-worker.js'),'utf8');
 const context=vm.createContext({document:{createElement:()=>({style:{}})},canEdit:true});
 const run=code=>vm.runInContext(code,context);
-run(source.slice(source.indexOf('const defaultWalkingCurve='),source.indexOf('function buildCoverageGraph')));
+run(source.slice(source.indexOf('const defaultWalkingCurve='),source.indexOf('function elevationSampler')));
 run('const cell=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)]; const dist=(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70);');
 run(source.slice(source.indexOf('function assignmentAccessCells('),source.indexOf('function routeAccessCells(')));
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8, a+' != '+b);
@@ -50,7 +50,7 @@ test('transfer retains actual initial stop factor, applies final factor once',as
 });
 
 // Footprints and nearest-stop coverage are independent of demand generation.
-run(source.slice(source.indexOf('function buildCoverageGraph('),source.indexOf('async function paintBuildingCoverage(')));
+run(source.slice(source.indexOf('function elevationSampler('),source.indexOf('async function paintBuildingCoverage(')));
 run('const key=p=>cell(p).join(",");');
 test('building footprint centroid, bounds and multipolygon; ignore roads',()=>{
  const shape={properties:{categories:['building']},geometry:{type:'Polygon',coordinates:[[[16,50],[16.002,50],[16.002,50.002],[16,50.002],[16,50]]]}};
@@ -170,4 +170,29 @@ test('recalculated line with legacy undirected counts and grouped stop popup',()
  assert.equal(result,'Wsiada: 3 / dobę · wysiada: 3 / dobę');
  run('delete stopTestLine.stopCounts;delete stopTestLine.dailyBoardings');
  assert.equal(run('stopEntryCounts({line:stopTestLine,i:0})'),null);
+});
+
+test('packed walking network uses the real detour and rejects disconnected points',async()=>{
+ const curve=[[0,100],[300,100],[500,95],[700,80],[900,60],[1200,35],[1500,15],[2000,0]];
+ const origin=[0,0],stop=[0,.005],isolated=[.002,.005];
+ const route={l:{name:'A',path:[stop,[0,.02]],interval:30},stops:[0,1]};
+ const road=coords=>({properties:{tags:{highway:'footway'}},geometry:{type:'LineString',coordinates:coords}});
+ // 350 m straight-line distance, but a winding foot route over 1 km.
+ const features=[road([[0,0],[0,.004],[.005,.004],[.005,0]]),road([[.005,.002],[.006,.002]])];
+ let result;const self={postMessage:m=>{if(m.done||m.error)result=m}};
+ vm.runInNewContext(worker,{self,performance});
+ const access={curve,points:[origin,isolated,stop].map(p=>[key(p),p])};
+ await self.onmessage({data:{plans:[route],access,buildAccess:true,walkingFeatures:features}});
+ assert.ok(!result.error,result.error);
+ const packed=result.access;
+ assert.equal(packed.offsets[1]-packed.offsets[0],1);
+ near(packed.slabs[0].distance[0],1.238);
+ assert.equal(packed.offsets[2]-packed.offsets[1],0);
+ assert.equal(packed.offsets[3]-packed.offsets[2],1);
+});
+test('NMT elevation adds walking effort and missing heights do not invent elevation',()=>{
+ context.grid={west:-.0005,north:.0015,dx:.001,dy:.001,width:3,height:2,nodata:-9999,values:[100,110,120,100,110,120]};
+ near(run('elevationSampler(grid)([.001,.0005])'),105);
+ near(run('effectiveWalkDistance(.5,100,150)'),.8);
+ near(run('effectiveWalkDistance(.5,100,null)'),.5);
 });
