@@ -65,10 +65,25 @@ function saveNet(){return persistNetwork(lines)}
 const gapPane=map.createPane('coverageGaps');gapPane.style.zIndex='440';gapPane.style.pointerEvents='none';
 const gapRenderer=L.canvas({pane:'coverageGaps'}),gapLayer=L.layerGroup().addTo(map);layerControl.addOverlay(gapLayer,'Obszary bez obsługi komunikacyjnej');
 const gapInfo=make('p','Zasięg: oczekiwanie na dane ludności');let gapVersion=0,gapTimer;
+let coverageGraph=null,coverageFeatures=null,coverageHomes=null,coverageSignature='',coverageCache=new Map(),coverageTargets=null;
+function buildCoverageGraph(features){
+ const nodes=[],ids=new Map(),bins=new Map();
+ function node(p,k){if(ids.has(k))return ids.get(k);const i=nodes.length;ids.set(k,i);nodes.push({p,adj:[]});const b=key(p);if(!bins.has(b))bins.set(b,[]);bins.get(b).push(i);return i}
+ for(const f of features){const t=f.properties?.tags||{},g=f.geometry;if(!g||!t.highway||['motorway','motorway_link','construction','proposed','raceway'].includes(t.highway)||['no','private'].includes(t.foot)||(!['yes','designated','permissive'].includes(t.foot)&&(['no','private'].includes(t.access)||['trunk','trunk_link'].includes(t.highway))))continue;
+ for(const line of g.type==='LineString'?[g.coordinates]:g.type==='MultiLineString'?g.coordinates:[]){for(let j=1;j<line.length;j++){const a=[line[j-1][1],line[j-1][0]],b=[line[j][1],line[j][0]],n=Math.max(1,Math.ceil(dist(a,b)/.05));let u=node(a,'v:'+a.join(','));for(let k=1;k<=n;k++){const p=k===n?b:[a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n],v=node(p,k===n?'v:'+b.join(','):'e:'+u+':'+p.join(',')),w=dist(nodes[u].p,p);if(u!==v){nodes[u].adj.push([v,w]);nodes[v].adj.push([u,w])}u=v}}}}
+ function snap(p,limit){const [x,y]=cell(p),range=Math.ceil(limit*10)+1;let best=-1,d=limit;for(let i=-range;i<=range;i++)for(let j=-range;j<=range;j++)for(const u of bins.get((x+i)+','+(y+j))||[]){const z=dist(p,nodes[u].p);if(z<=d){best=u;d=z}}return best<0?null:[best,d]}
+ function reachable(p,targets,max){const start=snap(p,.075),out=new Set();if(!start)return out;const ds=new Map([[start[0],start[1]]]),heap=[];function push(v){let i=heap.length;heap.push(v);while(i){const j=(i-1)>>1;if(heap[j][0]<=v[0])break;heap[i]=heap[j];i=j}heap[i]=v}function pop(){const t=heap[0],v=heap.pop();if(heap.length){let i=0;while(i*2+1<heap.length){let j=i*2+1;if(j+1<heap.length&&heap[j+1][0]<heap[j][0])j++;if(heap[j][0]>=v[0])break;heap[i]=heap[j];i=j}heap[i]=v}return t}push([start[1],start[0]]);while(heap.length){const [d,u]=pop();if(d!==ds.get(u))continue;if(d>max)break;for(const h of targets.get(u)||[])if(d+h.offset<=h.reach)out.add(h.key);for(const [v,w] of nodes[u].adj){const z=d+w;if(z<=max&&z<(ds.get(v)??Infinity)){ds.set(v,z);push([z,v])}}}return out}
+ return {snap,reachable};
+}
 function scheduleCoverage(){clearTimeout(gapTimer);const version=++gapVersion;gapLayer.clearLayers();gapInfo.textContent='Zasięg: obliczanie…';gapTimer=setTimeout(async()=>{try{
  if(!residentialHubs.length){gapInfo.textContent='Zasięg: najpierw wygeneruj lub wczytaj potoki podróży';return}
- const homes=residentialHubs.filter(h=>h.n>0),points=new Map(homes.map(h=>[key(h.p),h.p])),reach=accessModel(),covered=new Set(),routes=lines.slice();
- for(const l of routes){if(version!==gapVersion)return;for(const k of routeAccessCells(l.path,reach,points).keys())covered.add(k);await new Promise(r=>setTimeout(r,0))}
+ const homes=residentialHubs.filter(h=>h.n>0),reach=accessModel(),covered=new Set(),routes=lines.slice(),features=await cachedNetworkFeatures();if(version!==gapVersion)return;
+ const sig=[access.value,minAccess.value,densityScale.value].join('|'),max=Math.max(.05,Number(access.value)/1000||1);
+ if(coverageFeatures!==features){coverageGraph=buildCoverageGraph(features);coverageFeatures=features;coverageHomes=null}
+ if(coverageHomes!==residentialHubs||coverageSignature!==sig){coverageTargets=new Map();coverageCache.clear();for(const h of homes){const snap=coverageGraph.snap(h.p,.15);if(!snap)continue;const [u,offset]=snap;if(!coverageTargets.has(u))coverageTargets.set(u,[]);coverageTargets.get(u).push({key:key(h.p),offset,reach:reach(h.p)})}coverageHomes=residentialHubs;coverageSignature=sig}
+ const stops=new Map();for(const l of routes){const vs=currentDirections(l);const pts=vs?.every(Boolean)?vs.flatMap(v=>v.stopPositions||v.stops||[]):lineStops(l).map(i=>l.path[i]);for(const p of pts)stops.set(stopKey(p),p)}
+ for(const k of coverageCache.keys())if(!stops.has(k))coverageCache.delete(k);
+ let done=0;for(const [k,p] of stops){if(version!==gapVersion)return;if(!coverageCache.has(k))coverageCache.set(k,coverageGraph.reachable(p,coverageTargets,max));for(const h of coverageCache.get(k))covered.add(h);if(++done%20===0){gapInfo.textContent='Zasięg pieszy: '+done+' / '+stops.size+' przystanków';await new Promise(r=>setTimeout(r,0))}}
  if(version!==gapVersion)return;let missing=0,total=0;const groups=new Map();for(const h of homes){total+=h.n;if(covered.has(key(h.p)))continue;missing+=h.n;const k=[Math.floor(h.p[0]*222),Math.floor(h.p[1]*140)].join(','),g=groups.get(k)||{n:0,y:0,x:0};g.n+=h.n;g.y+=h.p[0]*h.n;g.x+=h.p[1]*h.n;groups.set(k,g)}
  for(const g of groups.values())L.circle([g.y/g.n,g.x/g.n],{radius:Math.min(450,Math.max(65,Math.sqrt(g.n)*12)),renderer:gapRenderer,pane:'coverageGaps',stroke:false,fillColor:'#dc2626',fillOpacity:.42,interactive:false}).addTo(gapLayer);
  gapInfo.textContent='Bez obsługi: '+Math.round(missing).toLocaleString('pl-PL')+' z '+Math.round(total).toLocaleString('pl-PL')+' mieszkańców ('+(total?100*missing/total:0).toFixed(1)+'%)';
