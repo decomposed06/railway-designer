@@ -269,10 +269,7 @@ const stopKey=p=>p.map(x=>x.toFixed(5)).join(',');
 let sharedStopIndex=new WeakMap();
 function synchronizeStops(routes){
  sharedStopIndex=new WeakMap();
- const sets=routes.map(l=>new Set(baseLineStops(l))),excluded=routes.map(l=>new Set(l.excludedStops||[])),vertices=new Map(),selected=new Set();
- for(let n=0;n<routes.length;n++){const path=routes[n].path;for(let i=0;i<path.length;i++){const k=stopKey(path[i]);if(!vertices.has(k))vertices.set(k,[]);vertices.get(k).push([n,i]);if(sets[n].has(i)&&!excluded[n].has(k))selected.add(k)}}
- for(const k of selected)for(const [n,i] of vertices.get(k)||[])if(!routes[n].manualDirections&&!excluded[n].has(k))sets[n].add(i);
- routes.forEach((l,n)=>sharedStopIndex.set(l,[...sets[n]].filter(i=>i===0||i===l.path.length-1||!excluded[n].has(stopKey(l.path[i]))).sort((a,b)=>a-b)));
+ for(const l of routes){const excluded=new Set(l.excludedStops||[]);const indices=baseLineStops(l).filter(i=>i===0||i===l.path.length-1||!excluded.has(stopKey(l.path[i])));sharedStopIndex.set(l,[...new Set(indices)].sort((a,b)=>a-b));}
 }
 function lineStops(l){return sharedStopIndex.get(l)||baseLineStops(l);}
 function stopAccessCells(l,reach,points){
