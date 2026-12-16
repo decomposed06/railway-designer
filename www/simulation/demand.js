@@ -227,7 +227,7 @@ function fleetCount(l){return Math.ceil((cycleKm(l)/25*60+10)/Math.max(1,Number(
 function summarizeFleet(routes){const groups=Object.fromEntries([...Object.entries(fleetTypes).map(([k,t])=>[k,{label:t.label,capacity:t.capacity,lines:0,buses:0}]),['unknown',{label:'Nieokreślony',capacity:null,lines:0,buses:0}]]);for(const l of routes){const g=groups[l.vehicleType]||groups.unknown;g.lines++;g.buses+=fleetCount(l)}return {totalBuses:Object.values(groups).reduce((n,g)=>n+g.buses,0),byType:groups}}
 const fleetSummary=make('div');make('span',' Tabor: 30 / 80 / 120 osób');const fleetCost=make('input');fleetCost.type='number';fleetCost.min=0;fleetCost.step=.01;fleetCost.value=1;make('span',' Waga kosztu taboru');
 function fleetChoice(l,peak,maxInterval=Infinity){
- const intervals=[120,90,60,45,40,30,20,15,12,10,7.5,6,5,4,3,2,1],cycle=cycleKm(l)/25*60+10,choices=[],walk=matomiWalkMinutes(l),weight=Math.max(0,Number(fleetCost.value)||0);
+ const intervals=[640,320,160,120,90,60,45,40,30,20,15,12,10,7.5,6,5,4,3,2,1],cycle=cycleKm(l)/25*60+10,choices=[],walk=matomiWalkMinutes(l),weight=Math.max(0,Number(fleetCost.value)||0);
  for(const [type,t] of Object.entries(fleetTypes)){
  if(l.vehicleMode&&l.vehicleMode!=='auto'&&l.vehicleMode!==type)continue;
  const cap=t.capacity*Number(occupancy.value)/100;
@@ -538,12 +538,12 @@ function corridorReport(routes){
 }
 function corridorTrial(routes){
  const profiles=routes.map(corridorProfile),keys=routes.map(l=>new Set([l.path,...(currentDirections(l)||[]).filter(Boolean).map(v=>v.path)].flat().map(stopKey)));let best=null;
- for(const [i,l] of routes.entries()){const p=profiles[i];if(l.interval>=120||!p.km||!p.peak)continue;
+ for(const [i,l] of routes.entries()){const p=profiles[i];if(l.interval>=640||!p.km||!p.peak)continue;
  const cap=fleetTypes[l.vehicleType].capacity*Number(occupancy.value)/100*60/l.interval;
  const hot=new Map();for(const part of p.parts)for(let j=0;j<part.lengths.length;j++){const n=Math.max(...part.hours.map(h=>h[j]));if(n>=p.peak*.5)hot.set(stopKey(part.path[j]),part.lengths[j]);}
  const total=[...hot.values()].reduce((a,b)=>a+b,0);if(!total)continue;
  for(const [k,q] of routes.entries()){if(k===i||q.interval<=10||q.km>=l.km)continue;const shared=[...hot].reduce((a,[key,km])=>a+(keys[k].has(key)?km:0),0)/total;if(shared<.35)continue;
- const nextA=Math.min(120,l.interval*1.5),nextB=Math.max(10,q.interval/1.5),saving=cycleKm(l)*(1/l.interval-1/nextA)-cycleKm(q)*(1/nextB-1/q.interval);if(saving<=0)continue;
+ const nextA=Math.min(640,l.interval*1.5),nextB=Math.max(10,q.interval/1.5),saving=cycleKm(l)*(1/l.interval-1/nextA)-cycleKm(q)*(1/nextB-1/q.interval);if(saving<=0)continue;
  const score=shared*saving*(1-Math.min(1,p.meanPeakHour/cap));if(!best||score>best.score)best={i,k,score,nextA,nextB};}
  }return best;
 }
