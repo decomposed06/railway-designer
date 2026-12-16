@@ -37,7 +37,7 @@ function packedAccessIndex(plans,access){
  }
  return {get,has:k=>{const i=ids.get(k);return i!==undefined&&access.offsets[i+1]>access.offsets[i]},stats:()=>({accessQueries:queries,accessHits:hits,accessPeakRecords:peak})};
 }
-self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures,access,buildAccess}})=>{try{const started=performance.now();const tick=async(label,n,total)=>{const elapsed=(performance.now()-started)/1000;self.postMessage({progress:true,label,n,total,elapsed})};
+self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures,access,buildAccess,choicePenalty=30}})=>{try{const started=performance.now();const tick=async(label,n,total)=>{const elapsed=(performance.now()-started)/1000;self.postMessage({progress:true,label,n,total,elapsed})};
  if(buildAccess){const packed=await packAccess(plans,access,tick);if(!packed){self.postMessage({done:true,access:null});return}const buffers=[packed.offsets.buffer,...packed.slabs.flatMap(s=>[s.stop.buffer,s.distance.buffer,s.factor.buffer])].filter(b=>b instanceof ArrayBuffer);self.postMessage({done:true,access:packed},buffers);return}
  if(buildOnly){
  const bins=new Map(),edges=plans.map(()=>[]);for(let p=0;p<plans.length;p++){const l=plans[p];for(const i of l.stops){const k=key(l.l.path[i]);if(!bins.has(k))bins.set(k,[]);bins.get(k).push([p,i])}}
@@ -53,11 +53,15 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  const byCell=access?(access.slabs?packedAccessIndex(plans,access):spatialAccessIndex(plans,access)):legacyCells;
  for(const p of plans){p.dailyBoardings=0;p.diag={direct:0,transfer:0,purposes:{},od:new Map(),jobs:new Map(),hours:[],peak:null};p.loads=Array.from({length:48},()=>new Float64Array(p.l.path.length+1));}
  const travel=(p,i,j)=>{if(i===j)return 0;if(p.l.circular){const m=p.directionKm?.[0]||p.km,km=p.directionKm?.[0]?p.l.directionVariants[0].km:p.km.at(-1);if(!km)return Infinity;return ((m[j]-m[i]+km)%km)*2.4}const d=i>j?1:0;if(p.l.oneWay&&d)return Infinity;if(p.directionKm){const m=p.directionKm[d];return m?Math.abs(m[i]-m[j])*2.4:Infinity}return Math.abs(p.km[i]-p.km[j])*2.4};const edgesByStop=geometry.map(edges=>{const m=new Map();for(let z=0;z<edges.length;z+=4){const i=edges[z];if(!m.has(i))m.set(i,[]);m.get(i).push(z)}return m});const ids=new Map(plans.map((p,i)=>[p,i])),wait=plans.map(p=>Math.max(1,Number(p.l.interval)||30)/2);
+ // Generalised travel cost: the access curve influences route choice at both ends.
+ // Keep it separate from actual journey minutes and apply the demand factor only once.
+ const penalty=Number.isFinite(choicePenalty)?Math.max(0,Math.min(120,choicePenalty)):30;
+ const walkCost=c=>c.choiceCost??=(c.d*60/4.5+(penalty&&c.factor<1?penalty*-Math.log(Math.max(Number.MIN_VALUE,c.factor)):0));
  const profile={origins:0,od:0,hits:0,scanMs:0,edgeMs:0,lookupMs:0,loadMs:0,edges:0,vertices:0};let unserved=0,unservedAccess=0,lostAccess=0,changed=0,direct=0,lastOrigin=null,layers=[],cache=new Map();
  function choose(a,b){
  if(a!==lastOrigin){profile.origins++;lastOrigin=a;cache.clear();layers=[];let states=new Map();
  const put=(map,p,i,v,legs,originFactor)=>{let m=map.get(p);if(!m)map.set(p,m=new Map());if(!m.has(i)||m.get(i).v>v)m.set(i,{v,i,legs,originFactor})};
- for(const x of byCell.get(a)||[]){const p=ids.get(x.p);put(states,p,x.i,wait[p]+x.d*60/4.5,[],x.factor)}
+ for(const x of byCell.get(a)||[]){const p=ids.get(x.p);put(states,p,x.i,wait[p]+walkCost(x),[],x.factor)}
  for(let depth=0;depth<4&&states.size;depth++){
  const arrivals=new Map(),next=new Map();
  for(const [p,entries] of states){const scanStart=performance.now();const line=plans[p],km=line.km,at=new Map();profile.vertices+=line.stops.length;let best=null;
@@ -68,7 +72,7 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  profile.edgeMs+=performance.now()-edgeStart;}layers.push(arrivals);states=next;
  }}
  if(cache.has(b)){profile.hits++;return cache.get(b)}profile.od++;const lookupStart=performance.now();let best=null,cost=Infinity;
- const destination=byCell.get(b)||[];for(const layer of layers)for(const y of destination){const e=layer.get(ids.get(y.p))?.get(y.i);if(!e)continue;const v=e.v+travel(y.p,e.i,y.i)+y.d*60/4.5;if(v<cost){cost=v;best={legs:[...e.legs,[y.p,e.i,y.i]],factor:e.originFactor*y.factor}}}
+ const destination=byCell.get(b)||[];for(const layer of layers)for(const y of destination){const e=layer.get(ids.get(y.p))?.get(y.i);if(!e)continue;const v=e.v+travel(y.p,e.i,y.i)+walkCost(y);if(v<cost){cost=v;best={legs:[...e.legs,[y.p,e.i,y.i]],factor:e.originFactor*y.factor}}}
  profile.lookupMs+=performance.now()-lookupStart;cache.set(b,best);return best
  }
  const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:key(f.a)})).sort((a,b)=>a.ak.localeCompare(b.ak));for(const f of orderedFlows){if(++flowDone%250===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=f.ak,b=key(f.b);if(a===b)continue;let n=f.n*share;const choice=choose(a,b);if(!choice){unserved+=n;if(!byCell.has(a)||!byCell.has(b))unservedAccess+=n;missedFlows.push({a:f.a,b:f.b,n,kind:f.kind,hour:f.hour,reason:!byCell.has(a)&&!byCell.has(b)?'both':!byCell.has(a)?'origin':!byCell.has(b)?'destination':'connection',originLines:[...new Set((byCell.get(a)||[]).map(y=>y.p.l.name))],destinationLines:[...new Set((byCell.get(b)||[]).map(y=>y.p.l.name))],originWalkKm:byCell.has(a)?(byCell.get(a)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null,destinationWalkKm:byCell.has(b)?(byCell.get(b)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null});continue}const best=choice.legs;const accepted=n*choice.factor;lostAccess+=n-accepted;n=accepted;const loadStart=performance.now();if(best.length>1)changed+=n;else direct+=n;let minutes=f.hour*60;for(const [p,i,j] of best){p.dailyBoardings+=n;p.stopCounts??={};(p.stopCounts[i]??=[0,0])[0]+=n;(p.stopCounts[j]??=[0,0])[1]+=n;const d=p.diag;d[best.length>1?'transfer':'direct']+=n;d.purposes[f.kind]=(d.purposes[f.kind]||0)+n;const dk=[a,b,f.kind].join('|');let v=d.od.get(dk);if(!v){v={a:f.a,b:f.b,kind:f.kind,i,j,n:0};d.od.set(dk,v)}v.n+=n;if(f.kind==='work'){for(const k of new Set([a,b]))d.jobs.set(k,(d.jobs.get(k)||0)+n)}minutes+=p.l.interval/2;const hour=Math.floor(minutes/60)%24,load=p.loads[hour*2+(p.l.circular?0:i>j?1:0)];if(p.l.circular&&i>j){load[i]+=n;load[p.l.path.length-1]-=n;load[0]+=n;load[j]-=n}else{load[Math.min(i,j)]+=n;load[Math.max(i,j)]-=n;}minutes+=travel(p,i,j)+3}profile.loadMs+=performance.now()-loadStart}

@@ -28,10 +28,10 @@ test('editable and validated; assignment uses curve independently of stop densit
 const key=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)].join(',');
 const a=[50,16],b=[50.02,16],c=[50.04,16],d=[50.06,16],e=[50.08,16];
 const plan=(name,pts,cells)=>({l:{name,path:pts,oneWay:true,interval:10},stops:[0,1],cells,dailyBoardings:0,diag:{direct:0,transfer:0,purposes:{},od:new Map(),jobs:new Map()},loads:Array.from({length:48},()=>new Float64Array(3))});
-async function assign(plans,flows,geometry,access){
+async function assign(plans,flows,geometry,access,choicePenalty){
  let result;const self={postMessage:m=>{if(m.done||m.error)result=m}};
  vm.runInNewContext(worker,{self,performance});
- await self.onmessage({data:{plans,flows,geometry,share:1,access}});
+ await self.onmessage({data:{plans,flows,geometry,share:1,access,choicePenalty}});
  if(result.error)throw Error(result.error);return result;
 }
 const trip=(a,b,n=100)=>({a,b,n,hour:8,kind:'work'});
@@ -125,4 +125,20 @@ test('packed index respects memory cap and can fall back without dropping journe
  let response;const self={postMessage:m=>{if(m.done||m.error)response=m}};vm.runInNewContext(worker,{self,performance,SharedArrayBuffer:undefined});
  await self.onmessage({data:{plans:[{l:{path:[x,mid]},stops:[0,1]}],access,buildAccess:true}});
  assert.ok(response.done);assert.equal(response.access,null);
+});
+
+test('choice penalises poor access at either end before reducing demand',async()=>{
+ for(const end of ['origin','destination']){
+  const make=()=>{const local=plan('Local',[a,b],[[key(a),0,0,1],[key(b),1,0,1]]);local.l.interval=60;
+   const remote=plan('Remote',[a,b],[[key(a),0,end==='origin'?1.5:0,end==='origin'?.15:1],[key(b),1,end==='destination'?1.5:0,end==='destination'?.15:1]]);remote.l.interval=2;return [local,remote]};
+  const old=await assign(make(),[trip(a,b)],[[],[]],undefined,0);
+  near(old.plans[0].dailyBoardings,0);near(old.plans[1].dailyBoardings,15);near(old.lostAccess,85);
+  const updated=await assign(make(),[trip(a,b)],[[],[]],undefined,30);
+  near(updated.plans[0].dailyBoardings,100);near(updated.plans[1].dailyBoardings,0);near(updated.lostAccess,0);
+ }
+});
+test('poor access still reduces demand only once when no alternative exists',async()=>{
+ const x=plan('A',[a,b],[[key(a),0,.7,.8],[key(b),1,.5,.95]]);
+ const r=await assign([x],[trip(a,b)],[[]],undefined,30);
+ near(r.direct,76);near(r.lostAccess,24);near(r.unserved,0);
 });
