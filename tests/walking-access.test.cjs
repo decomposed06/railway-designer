@@ -13,7 +13,12 @@ run('const cell=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)]; const dist=(a,b
 run(source.slice(source.indexOf('function assignmentAccessCells('),source.indexOf('function routeAccessCells(')));
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8, a+' != '+b);
 test('default curve and linear interpolation',()=>{
- for(const [m,f] of [[0,1],[300,1],[400,.975],[500,.95],[700,.8],[900,.6],[1200,.35],[1500,.15],[1750,.075],[2000,0],[2100,0]])near(run('walkingAccessModel().factor('+m/1000+')'),f);
+ for(const [m,f] of [[0,1],[150,.99],[300,.98],[400,.89],[500,.8],[600,.65],[700,.5],[800,.4],[900,.3],[1050,.15],[1200,0],[1500,0],[2100,0]])near(run('walkingAccessModel().factor('+m/1000+')'),f);
+});
+test('old default migrates; explicit custom curves stay unchanged',()=>{
+ assert.equal(run('restoredWalkingCurve(legacyDefaultWalkingCurve)'),run('defaultWalkingCurve'));
+ assert.equal(run('restoredWalkingCurve("0:100, 500:60, 1500:0")'),'0:100, 500:60, 1500:0');
+ assert.equal(run('restoredWalkingCurve("invalid")'),run('defaultWalkingCurve'));
 });
 test('editable and validated; assignment uses curve independently of stop density',()=>{
  assert.equal(run("parseWalkingCurve('0:100,300:75,600:80,2000:0')"),null);
@@ -69,7 +74,7 @@ test('nearest stop along walking network and disconnected building',async()=>{
  const ds=await run('graph.distances([[0,0],[0,.02]],2)');
  context.ds=ds;
  const factor=point=>{context.point=point;return run('coverageFactor(graph.snap(point,.15),ds,walkingAccessModel())')};
- near(factor([0,0]),1);near(factor([0,.01]),.8);near(factor([0,.02]),1);near(factor([0,.04]),0);
+ near(factor([0,0]),1);near(factor([0,.01]),.5);near(factor([0,.02]),1);near(factor([0,.04]),0);
  near(factor([.01,.01]),0);
  const empty=await run('graph.distances([],2)');context.ds=empty;near(factor([0,0]),0);
 });
@@ -83,7 +88,7 @@ test('heatmap endpoints are red, yellow and green',()=>{
 test('lazy spatial access is equivalent to materialized candidates, including transfers',async()=>{
  const x=[50,16],mid=[50.02,16],z=[50.04,16],origin=[50,16+.7/70],dest=[50.04,16+.5/70],far=[50.1,16];
  const coords=new Map([origin,dest,far].map(p=>[key(p),p]));
- const walking={points:[[0,100],[300,100],[500,95],[700,80],[900,60],[1200,35],[1500,15],[2000,0]],max:2};
+ const walking=run('walkingAccessModel()');
  const make=()=>[plan('A',[x,mid],[]),plan('B',[mid,z],[])];
  const full=make();
  for(const p of full){context.inputPlan=p;context.inputPoints=coords;p.cells=run('assignmentAccessCells(inputPlan.l,walkingAccessModel(),inputPoints,inputPlan.stops,new Map())')}
@@ -91,7 +96,7 @@ test('lazy spatial access is equivalent to materialized candidates, including tr
  const edges=[[1,1,0,0],[]];
  const old=await assign(full,trips,edges);
  const result=await assign(make().map(({l,stops})=>({l,stops})),trips,edges,{points:[...coords],curve:walking.points});
- near(result.changed,48+28);near(result.unservedAccess,100);
+ near(result.changed,40);near(result.unservedAccess,100);
  for(const k of ['direct','changed','unserved','lostAccess','unservedAccess'])near(result[k],old[k]);
  near(result.plans[0].dailyBoardings,old.plans[0].dailyBoardings);
  assert.ok(!('l' in result.plans[0]));assert.ok(!('cells' in result.plans[0]));
@@ -109,7 +114,7 @@ test('spatial index does not keep unbounded cached candidates',()=>{
 test('single precomputation packs all stop candidates and reuses them in assignment',async()=>{
  const x=[50,16],mid=[50.02,16],z=[50.04,16],origin=[50,16+.7/70],dest=[50.04,16+.5/70],far=[50.1,16];
  const coords=new Map([origin,dest,far].map(p=>[key(p),p]));
- const access={points:[...coords],curve:[[0,100],[300,100],[500,95],[700,80],[900,60],[1200,35],[1500,15],[2000,0]]};
+ const access={points:[...coords],curve:run('walkingAccessModel().points')};
  const make=()=>[plan('A',[x,mid],[]),plan('B',[mid,z],[])].map(({l,stops})=>({l,stops}));
  let response;const self={postMessage:m=>{if(m.done||m.error)response=m}};vm.runInNewContext(worker,{self,performance});
  await self.onmessage({data:{plans:make(),access,buildAccess:true}});
@@ -117,7 +122,7 @@ test('single precomputation packs all stop candidates and reuses them in assignm
  const trips=[trip(origin,dest),trip(origin,far)],edges=[[1,1,0,0],[]];
  const lazy=await assign(make(),trips,edges,access),precomputed=await assign(make(),trips,edges,packed);
  for(const k of ['direct','changed','unserved','lostAccess','unservedAccess'])near(precomputed[k],lazy[k]);
- near(precomputed.plans[0].dailyBoardings,76);near(precomputed.plans[1].dailyBoardings,76);
+ near(precomputed.plans[0].dailyBoardings,40);near(precomputed.plans[1].dailyBoardings,40);
 });
 test('packed index respects memory cap and can fall back without dropping journeys',async()=>{
  const x=[50,16],mid=[50.02,16];
