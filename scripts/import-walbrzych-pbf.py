@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import tempfile
 import unicodedata
 from datetime import datetime, timezone
@@ -90,6 +91,7 @@ def main():
     OUT.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         tmp=pathlib.Path(tmp)
+        admin = None
         if args.boundary:
             boundary=args.boundary.resolve()
         else:
@@ -120,4 +122,10 @@ def main():
         target.chmod(0o644)
         os.replace(target,OUT/"osm.geojson")
         print(json.dumps(counts,ensure_ascii=False,indent=2))
+        print("Exporting administrative service areas...",flush=True)
+        command=[sys.executable,str(ROOT/"scripts/import-admin-boundaries.py"),str(admin if admin else args.pbf)]
+        if admin: command.append("--filtered")
+        # Do not lose a successful OSM import if the jurisdiction file cannot be built.
+        try: subprocess.run(command,check=True)
+        except subprocess.CalledProcessError: print("WARNING: administrative areas unavailable; run import-admin-boundaries.py separately",flush=True)
 if __name__=="__main__": main()
