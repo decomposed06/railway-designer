@@ -122,6 +122,11 @@ def main():
         target.chmod(0o644)
         os.replace(target,OUT/"osm.geojson")
         print(json.dumps(counts,ensure_ascii=False,indent=2))
+        print("Exporting geographic SVG background...",flush=True)
+        try:
+            subprocess.run([sys.executable,str(ROOT/"scripts/import-walbrzych-topography.py"),str(city),"--regional"],check=True)
+        except subprocess.CalledProcessError:
+            print("WARNING: additional SVG background unavailable; run import-walbrzych-topography.py separately",flush=True)
         print("Exporting administrative service areas...",flush=True)
         command=[sys.executable,str(ROOT/"scripts/import-admin-boundaries.py"),str(admin if admin else args.pbf)]
         if admin: command.append("--filtered")
