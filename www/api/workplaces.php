@@ -29,7 +29,13 @@ if(!$found)fail(404,'Nieznany obiekt');
 $lock=fopen($d.'workplace-overrides.lock','c');if(!$lock||!flock($lock,LOCK_EX))fail(500,'Brak dostępu do zapisu');
 $p=$d.'workplace-overrides.json';$over=is_file($p)?json_decode(file_get_contents($p),true):[];
 if(!is_array($over))fail(500,'Uszkodzony plik korekt');
-$over[$x['id']]=array_merge($over[$x['id']]??[],['employees'=>$x['employees'],'shifts'=>array_values(array_unique($shifts)),'source'=>'Korekta ręczna','edited_by'=>$uid,'year'=>(int)date('Y')]);
+$extra=[];$prev=$over[$x['id']]??[];
+if(array_key_exists('shiftWorkers',$x)){
+ $counts=$x['shiftWorkers'];if($counts!==null){if(!is_array($counts)||array_values($counts)!==$counts||count($counts)!==count($shifts)||count(array_unique($shifts))!==count($shifts))fail(400,'Nieprawidłowe liczebności zmian');foreach($counts as $c)if(!is_int($c)||$c<0||$c>100000)fail(400,'Nieprawidłowa liczebność zmiany');if(array_sum($counts)!==$x['employees'])fail(400,'Suma zmian musi odpowiadać liczbie pracowników');}
+ $extra['shiftWorkers']=$counts;
+}elseif(($prev['employees']??null)!==$x['employees']||($prev['shifts']??null)!==array_values(array_unique($shifts)))$extra['shiftWorkers']=null;
+if(array_key_exists('transitShare',$x)){$share=$x['transitShare'];if($share!==null&&(!(is_int($share)||is_float($share))||!is_finite((float)$share)||$share<0||$share>100))fail(400,'Udział komunikacji musi wynosić 0–100%');$extra['transitShare']=$share;}
+$over[$x['id']]=array_merge($over[$x['id']]??[],['employees'=>$x['employees'],'shifts'=>array_values(array_unique($shifts)),'source'=>'Korekta ręczna','edited_by'=>$uid,'year'=>(int)date('Y')],$extra);
 if(array_key_exists('students',$x)){
  $n=$x['students'];$orig=$x['studentOrigins']??[];
  if(($n!==null&&(!is_int($n)||$n<0||$n>100000))||!is_array($orig)||count($orig)>200)fail(400,'Nieprawidłowi uczniowie');

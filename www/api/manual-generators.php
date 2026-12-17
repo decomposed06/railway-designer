@@ -24,7 +24,12 @@ $students=$x['students']??0;if(!is_int($students)||$students<0||$students>100000
 $origins=$x['studentOrigins']??[];if(!is_array($origins)||count($origins)>100)mgfail(400,'Nieprawidłowe rejony');foreach($origins as $o){if(!is_array($o)||!is_numeric($o['lat']??null)||!is_numeric($o['lon']??null)||!is_numeric($o['radius']??null)||$o['radius']<=0||$o['radius']>30||!is_int($o['count']??null)||$o['count']<1||$o['count']>100000)mgfail(400,'Nieprawidłowy rejon uczniów');}if(array_sum(array_column($origins,'count'))>$students)mgfail(400,'Rejony przekraczają liczbę uczniów');
 $shifts=$x['shifts']??null;if(!is_array($shifts)||!count($shifts)||count($shifts)>24)mgfail(400,'Nieprawidłowe zmiany');
 foreach($shifts as $z)if(!is_string($z)||!preg_match('/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/D',$z))mgfail(400,'Nieprawidłowa godzina');
-$v[$id]=['id'=>$id,'name'=>trim($name),'kind'=>$kind,'lat'=>(float)$lat,'lon'=>(float)$lon,'residents'=>$x['residents'],'employees'=>$x['employees'],'students'=>$students,'studentOrigins'=>$origins,'shifts'=>array_values(array_unique($shifts)),'planned'=>($x['planned']??false)===true,'enabled'=>($x['enabled']??true)===true];
+$prev=$v[$id]??[];
+$counts=array_key_exists('shiftWorkers',$x)?$x['shiftWorkers']:((($prev['employees']??null)===$x['employees']&&($prev['shifts']??null)===array_values(array_unique($shifts)))?($prev['shiftWorkers']??null):null);
+if($counts!==null){if(!is_array($counts)||array_values($counts)!==$counts||count($counts)!==count($shifts)||count(array_unique($shifts))!==count($shifts))mgfail(400,'Nieprawidłowe liczebności zmian');foreach($counts as $c)if(!is_int($c)||$c<0||$c>100000)mgfail(400,'Nieprawidłowa liczebność zmiany');if(array_sum($counts)!==$x['employees'])mgfail(400,'Suma zmian musi odpowiadać liczbie pracowników');}
+$share=array_key_exists('transitShare',$x)?$x['transitShare']:($prev['transitShare']??null);
+if($share!==null&&(!(is_int($share)||is_float($share))||!is_finite((float)$share)||$share<0||$share>100))mgfail(400,'Udział komunikacji musi wynosić 0–100%');
+$v[$id]=['id'=>$id,'name'=>trim($name),'kind'=>$kind,'lat'=>(float)$lat,'lon'=>(float)$lon,'residents'=>$x['residents'],'employees'=>$x['employees'],'students'=>$students,'studentOrigins'=>$origins,'shifts'=>array_values(array_unique($shifts)),'shiftWorkers'=>$counts,'transitShare'=>$share,'planned'=>($x['planned']??false)===true,'enabled'=>($x['enabled']??true)===true];
 }
 $tmp=tempnam($d,'generator-');if(!$tmp||file_put_contents($tmp,json_encode($v,JSON_UNESCAPED_UNICODE|JSON_PRETTY_PRINT))===false||!rename($tmp,$p))mgfail(500,'Błąd zapisu');
 flock($lock,LOCK_UN);fclose($lock);echo json_encode(array_values($v));
