@@ -848,7 +848,7 @@ exportSvg.onclick=async()=>{
    return {name:l.name,color:l.color,interval:l.interval,km:l.km,buses:fleetCount(l),vehicle:({mini:'mini',solo:'solo',articulated:'przeg.'})[l.vehicleType]||'',relation:stopRelation(l),paths};
   });
   const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
-  const measureText=(s,size,bold)=>{if(!ctx)return 0;ctx.font=(bold?'600 ':'400 ')+size+'px "DejaVu Sans", Arial, sans-serif';return ctx.measureText(s).width};
+  const measureText=(s,size,bold)=>{if(!ctx)return 0;ctx.font=(bold?'600 ':'400 ')+size+'px '+networkSvg.fontFamily;if('fontStretch' in ctx)ctx.fontStretch='condensed';return ctx.measureText(s).width};
   status.textContent='Eksport SVG · rozmieszczanie etykiet bez kolizji…';
   await new Promise(r=>setTimeout(r,30));
   const result=networkSvg.build({lines:routes,features,topography,measureText,title:'Sieć komunikacji autobusowej',subtitle:'Region wałbrzysko-świdnicki'});

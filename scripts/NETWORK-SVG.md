@@ -13,8 +13,9 @@ Rozmieszczenie nazw wykorzystuje indeks zajętych prostokątów, priorytet węz�
 i końcówek, łamanie długich nazw oraz cienkie odnośniki. Nie wymusza
 nakładających się etykiet. W ekstremalnie gęstych miejscach nazwę przenosi
 do wykazu odnośników. Ostateczne metryki mogą minimalnie różnić się między
-programami przy zastąpieniu fontu DejaVu Sans. Każda kategoria podkładu,
+programami przy zastąpieniu fontu Bahnschrift Condensed (SVG nie osadza fontu). Każda kategoria podkładu,
 linie, nazwy, przystanki, odnośniki i wykaz linii to osobna warstwa w Inkscape.
+Krańcówki mają białą ramkę z kolorowymi numerami wyłącznie linii kończących trasę; są osobną warstwą, z odnośnikami i ochroną przed kolizjami.
 Eksport zawiera orientacyjną skalę i kierunek północny; nie jest schematem
 rozkładu ani mapą wysokościową.
 

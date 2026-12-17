@@ -13,6 +13,9 @@
  const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
  const natural=(a,b)=>String(a).localeCompare(String(b),'pl',{numeric:true});
  const valid=p=>Array.isArray(p)&&p.length>=2&&Number.isFinite(p[0])&&Number.isFinite(p[1]);
+ // Prefer the named condensed face, then the condensed width of the variable
+ // Bahnschrift family. The SVG stays editable and does not embed font files.
+ const fontFamily='"Bahnschrift Condensed", Bahnschrift, "Arial Narrow", "DejaVu Sans Condensed", sans-serif';
  const safeColor=c=>/^#[0-9a-f]{6}$/i.test(c||'')?c:'#315c87';
  const collide=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
  const pointBox=(p,r)=>[p[0]-r,p[1]-r,p[0]+r,p[1]+r];
@@ -99,7 +102,7 @@
   for(const [i,l] of routes.entries()){
    const directed=new Set(),edges=new Set(),runs=[];let longest=null;
    for(const r of l.paths){const p=r.path;for(let j=1;j<p.length;j++){const a=vertex(p[j-1]),b=vertex(p[j]);if(a===b)continue;directed.add(a+'|'+b);edges.add(edgeKey(a,b))}
-    for(const s of r.stops||[]){if(!valid(s.p))continue;const k=key(s.p),v=stops.get(k)||{key:k,p:s.p,names:new Map(),lines:new Set(),positions:[],terminal:false};const name=String(s.name||'').trim();if(name)v.names.set(name,(v.names.get(name)||0)+1);v.lines.add(i);v.terminal=v.terminal||!!s.terminal;stops.set(k,v)}
+    for(const s of r.stops||[]){if(!valid(s.p))continue;const k=key(s.p),v=stops.get(k)||{key:k,p:s.p,names:new Map(),lines:new Set(),positions:[],terminal:false,terminalLines:new Set()};const name=String(s.name||'').trim();if(name)v.names.set(name,(v.names.get(name)||0)+1);v.lines.add(i);if(s.terminal){v.terminal=true;v.terminalLines.add(i)}stops.set(k,v)}
    }
    lineData.push({l,i,directed,edges,runs,longest});
   }
@@ -157,6 +160,50 @@
   return [x,y,x+w,y+h];
  }
  function nearest(box,p){return [Math.max(box[0],Math.min(box[2],p[0])),Math.max(box[1],Math.min(box[3],p[1]))]}
+ function terminalBadgeLayout(lines,measure){
+  const rows=[];let row=[],width=0;
+  for(const l of lines){const name=String(l.name),w=Math.max(24,textWidth(name,15,true,measure)+12);
+   if(row.length&&width+w+3>194){rows.push(row);row=[];width=0}
+   row.push({name,w,color:safeColor(l.color)});width+=w+(row.length>1?3:0);
+  }
+  if(row.length)rows.push(row);
+  return {rows,w:Math.max(...rows.map(r=>r.reduce((n,b)=>n+b.w+3,0)-3))+8,h:rows.length*25+5};
+ }
+ function terminalBadge(box,layout){
+  let body='<rect x="'+num(box[0])+'" y="'+num(box[1])+'" width="'+num(layout.w)+'" height="'+num(layout.h)+'" rx="4" fill="white" stroke="#64748b" stroke-width="1.25"/>';
+  for(const [i,row] of layout.rows.entries()){let x=box[0]+4;const y=box[1]+4+i*25;
+   for(const b of row){body+='<rect x="'+num(x)+'" y="'+num(y)+'" width="'+num(b.w)+'" height="22" rx="3" fill="'+b.color+'"/>'+text(x+b.w/2,y+16,b.name,15,'fill="white" text-anchor="middle" font-weight="700"');x+=b.w+3}
+  }return body;
+ }
+ function placeTerminals(groups,lineData,occupied,routeGrid,mapBox,measure){
+  const out=[],leaders=[],placements=[],unplaced=[];
+  const ends=groups.filter(g=>g.terminal).map(g=>{
+   const stops=g.stops.filter(s=>s.terminalLines.size),ids=[...new Set(stops.flatMap(s=>[...s.terminalLines]))].sort((a,b)=>a-b),lines=ids.map(i=>lineData[i].l);
+   const anchor=stops.reduce((a,s)=>[a[0]+s.anchor[0],a[1]+s.anchor[1]],[0,0]).map(n=>n/stops.length);
+   return {g,stops,lines,anchor,layout:terminalBadgeLayout(lines,measure)};
+  }).sort((a,b)=>b.lines.length-a.lines.length||a.anchor[1]-b.anchor[1]||a.anchor[0]-b.anchor[0]);
+  const dirs=[[1,-1],[-1,-1],[1,1],[-1,1],[0,-1],[0,1],[1,0],[-1,0]];
+  for(const e of ends){const {anchor,layout}=e;let best=null,penalty=Infinity;
+   // Reserve the terminal cards before the ordinary stop and line labels.
+   // Their nearest available position is preferred; a connector keeps their
+   // meaning clear even at crowded junctions.
+   for(let d=11;d<=1000;d+=d<50?8:d<160?16:30){
+    for(const [dx,dy] of dirs){const b=candidate(anchor,layout.w,layout.h,dx,dy,d),padding=grow(b,4);
+     if(!inside(padding,mapBox)||occupied.hits(padding))continue;
+     const score=distance(anchor,nearest(b,anchor))+(routeGrid.hits(grow(b,2))?85:0)+(dy>0?5:0);
+     if(score<penalty){best=b;penalty=score}
+    }
+    if(best&&d>penalty+16)break;
+   }
+   if(!best){unplaced.push(e);continue}
+   occupied.add(grow(best,4));
+   const names=e.lines.map(l=>String(l.name));
+   for(const stop of e.stops){const p=stop.anchor,q=nearest(best,p);leaders.push('<path d="M'+format(p)+' L'+format(q)+'" fill="none" stroke="#64748b" stroke-width="1.2"/>')}
+   out.push('<g data-terminal-lines="'+esc(names.join(','))+'" data-stop="'+esc(e.stops[0].id)+'"><title>'+esc('Koniec linii '+names.join(', ')+' · '+e.g.name)+'</title>'+terminalBadge(best,layout)+'</g>');
+   placements.push({kind:'terminal',name:names.join(', '),stop:e.g.name,box:best});
+  }
+  return {svg:layer('terminal-badges','Krańcówki linii',out.join('')),leaders:layer('terminal-leaders','Odnośniki do krańcówek',leaders.join('')),placements,unplaced,count:ends.length};
+ }
  function labelLayout(groups,occupied,routeGrid,mapBox,measure){
   const labels=[],leaders=[],unplaced=[],placements=[];
   const dirs=[[1,-1],[1,1],[-1,-1],[-1,1],[1,0],[-1,0],[0,-1],[0,1]];
@@ -222,7 +269,7 @@
   const occupied=grid(72),routeGrid=grid(80);
   const topo=background(input.features||[],input.topography||[],project,mapBox,pxKm);
   const lines=buildRoutes(lineData,stops,project,routeGrid);
-  const symbols=buildSymbols(stops,project,occupied,pxKm),labels=labelLayout(symbols.groups,occupied,routeGrid,mapBox,measure);
+  const symbols=buildSymbols(stops,project,occupied,pxKm),terminals=placeTerminals(symbols.groups,lineData,occupied,routeGrid,mapBox,measure),labels=labelLayout(symbols.groups,occupied,routeGrid,mapBox,measure);
   const badges=placeBadges(lineData,occupied,mapBox,measure),towns=placeTowns(topo.places,occupied,mapBox,measure);
   const sideScale=Math.max(1,Math.min(2.15,mw/5000)),sideX=mapBox[2]+Math.ceil(58*sideScale),sideW=710,width=Math.ceil(sideX+sideW*sideScale+margin);
   const totalKm=routes.reduce((a,l)=>a+(Number(l.km)||0),0),totalBuses=routes.reduce((a,l)=>a+(Number(l.buses)||0),0);
@@ -249,6 +296,14 @@
   side.push('<circle cx="'+(sx+13)+'" cy="'+(y-5)+'" r="5" fill="#fff" stroke="#34434a" stroke-width="1.8"/>'+text(sx+40,y,'Przystanek',17));y+=28;
   side.push('<path d="M'+(sx+5)+' '+(y-5)+'h18" stroke="#34434a" stroke-width="10" stroke-linecap="round"/><path d="M'+(sx+5)+' '+(y-5)+'h18" stroke="#fff" stroke-width="6" stroke-linecap="round"/>'+text(sx+40,y,'Wspólny przystanek linii',17));y+=28;
   side.push('<path d="M'+(sx+4)+' '+(y-5)+'h23m-6 -4 6 4 -6 4" stroke="#34434a" fill="none" stroke-width="2"/>'+text(sx+40,y,'Jeden kierunek',17));y+=35;
+  {const example=terminalBadgeLayout([{name:'20',color:'#2563eb'},{name:'147',color:'#dc2626'}],measure);
+   side.push(terminalBadge([sx,y-19,sx+example.w,y-19+example.h],example)+text(sx+example.w+13,y,'Koniec linii',17));y+=38}
+  if(terminals.unplaced.length){
+   side.push(text(sx,y,'Krańcówki – odnośniki',24,'font-weight="700"'));y+=30;
+   for(const e of terminals.unplaced){const rows=wrap(e.g.name,sideW-20,16,false,measure),box=[sx,y+rows.length*20+5,sx+e.layout.w,y+rows.length*20+5+e.layout.h];
+    side.push('<a href="#'+e.stops[0].id+'">'+linesText(sx,y,rows,16,'fill="#253139"')+terminalBadge(box,e.layout)+'</a>');y=box[3]+30;
+   }
+  }
   if(!(input.topography||[]).length){const rows=wrap('Nie wczytano dodatkowego podkładu topograficznego.',sideW-20,15,false,measure);side.push(linesText(sx,y,rows,15,'fill="#6b756e"'));y+=rows.length*20+20}
   if(labels.unplaced.length){
    side.push(text(sx,y,'Przystanki – odnośniki',24,'font-weight="700"'));y+=28;
@@ -262,12 +317,12 @@
   const scaleX=margin+6,scaleY=mapBox[3]+39*frameScale,scaleW=scaleKm*pxKm;
   const title=input.title||'Sieć komunikacji autobusowej';
   const subtitle=input.subtitle||'Region wałbrzysko-świdnicki';
-  let svg='<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="'+width+'" height="'+height+'" viewBox="0 0 '+width+' '+height+'" font-family="DejaVu Sans, Arial, sans-serif" fill="#24323a"><title>'+esc(title)+'</title><desc>Geograficzny schemat sieci autobusowej. Dane mapowe: OpenStreetMap contributors.</desc><defs><clipPath id="map-clip"><rect x="'+margin+'" y="'+header+'" width="'+mw+'" height="'+mh+'"/></clipPath></defs>';
+  let svg='<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="'+width+'" height="'+height+'" viewBox="0 0 '+width+' '+height+'" font-family="'+esc(fontFamily)+'" font-stretch="condensed" fill="#24323a"><title>'+esc(title)+'</title><desc>Geograficzny schemat sieci autobusowej. Dane mapowe: OpenStreetMap contributors.</desc><defs><clipPath id="map-clip"><rect x="'+margin+'" y="'+header+'" width="'+mw+'" height="'+mh+'"/></clipPath></defs>';
   svg+='<rect width="'+width+'" height="'+height+'" fill="white"/>'+text(margin,58*frameScale,title,Math.round(43*frameScale),'font-weight="700"')+text(margin,91*frameScale,subtitle,Math.round(22*frameScale),'fill="#59666a"');
-  svg+='<rect x="'+margin+'" y="'+header+'" width="'+mw+'" height="'+mh+'" fill="#faf9f4"/><g clip-path="url(#map-clip)">'+topo.svg+lines+labels.leaders+towns.svg+symbols.svg+labels.svg+badges.svg+'</g><rect x="'+margin+'" y="'+header+'" width="'+mw+'" height="'+mh+'" fill="none" stroke="#cfd4ce" stroke-width="1.5"/>';
+  svg+='<rect x="'+margin+'" y="'+header+'" width="'+mw+'" height="'+mh+'" fill="#faf9f4"/><g clip-path="url(#map-clip)">'+topo.svg+lines+terminals.leaders+labels.leaders+towns.svg+symbols.svg+labels.svg+badges.svg+terminals.svg+'</g><rect x="'+margin+'" y="'+header+'" width="'+mw+'" height="'+mh+'" fill="none" stroke="#cfd4ce" stroke-width="1.5"/>';
   svg+=layer('map-legend','Skala i opis','<path d="M'+scaleX+' '+scaleY+'h'+num(scaleW)+' M'+scaleX+' '+(scaleY-7)+'v14 M'+num(scaleX+scaleW)+' '+(scaleY-7)+'v14" fill="none" stroke="#34434a" stroke-width="2"/>'+text(scaleX,scaleY+24,'0',15)+text(scaleX+scaleW,scaleY+24,scaleKm+' km',15,'text-anchor="end"')+text(scaleX+scaleW+44,scaleY+5,'↑ N',20,'font-weight="700"')+text(margin,scaleY+59*frameScale,'© OpenStreetMap contributors  ·  Podkład uproszczony; nazwy przystanków częściowo orientacyjne',Math.round(16*frameScale),'fill="#68747a"'));
   svg+=layer('line-index','Wykaz linii i legenda',side.join(''),'transform="translate('+sideX+' '+header+') scale('+sideScale.toFixed(3)+')"')+'</svg>';
-  return {svg,stats:{lines:routes.length,stops:stops.size,stopNames:symbols.groups.length,mapNames:symbols.groups.length-labels.unplaced.length,indexNames:labels.unplaced.length,topography:topo.counts,width,height},placements:[...labels.placements,...badges.placements,...towns.placements]};
+  return {svg,stats:{lines:routes.length,stops:stops.size,stopNames:symbols.groups.length,mapNames:symbols.groups.length-labels.unplaced.length,indexNames:labels.unplaced.length,terminalGroups:terminals.count,mapTerminals:terminals.placements.length,indexTerminals:terminals.unplaced.length,topography:topo.counts,width,height},placements:[...terminals.placements,...labels.placements,...badges.placements,...towns.placements]};
  }
- return {build,classify};
+ return {build,classify,fontFamily};
 });

@@ -40,3 +40,24 @@ assert.equal(plain.stats.mapNames,4);
 assert.equal(plain.stats.indexNames,0);
 assert(!plain.svg.includes('NaN'));
 console.log('network SVG: shared stops, topology layers, escaped names, dense collision-free labels, no-data export OK',result.stats);
+
+// A line which only passes through a terminus must not appear in its card.
+// Opposing directions at the same stop must not duplicate the line number.
+const t=[p(0,0),p(5,5),p(10,10)];
+const through=route('20','#2563eb',t),ending=route('147','#dc2626',t.slice(0,2));
+const loop={name:'L',color:'#15803d',paths:[{path:[t[1],t[2],t[1]],stops:[{p:t[1],name:names[1],terminal:true},{p:t[2],name:names[2]},{p:t[1],name:names[1],terminal:true}]}]};
+const termini=build({lines:[through,ending,loop]});
+assert.equal(termini.stats.terminalGroups,3);
+assert.equal(termini.stats.mapTerminals,3);
+assert.equal(termini.stats.indexTerminals,0);
+const groups=[...termini.svg.matchAll(/data-terminal-lines="([^"]+)"/g)].map(m=>m[1]).sort();
+assert.deepEqual(groups,['147,L','20','20,147'].sort());
+assert(termini.svg.includes('id="terminal-badges"'));
+assert(termini.svg.includes('Koniec linii 147, L'));
+assert(termini.svg.includes('Bahnschrift Condensed'));
+assert(termini.svg.includes('font-stretch="condensed"'));
+for(let i=0;i<termini.placements.length;i++)for(let j=i+1;j<termini.placements.length;j++){
+ const a=termini.placements[i].box,b=termini.placements[j].box;
+ assert(!(a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1]));
+}
+console.log('terminal badges: shared terminus, through-line exclusion, loop deduplication, condensed font and collision-free labels OK');
