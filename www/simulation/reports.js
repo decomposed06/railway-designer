@@ -1,7 +1,7 @@
 /* Reporting module. The simulator lives in an async IIFE, so dependencies
    are injected explicitly rather than assumed to be global. Mutable network
    state is obtained through getters at the time the report is opened. */
-function createSimulationReports({currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key,map,L,getLines,getReports}){
+function createSimulationReports({currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key,map,L,getLines,getReports,getOccupancy,cycleKm,getMissedSnapshot}){
 
 const rptLabels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',tourism:'Turystyka i kultura'};
 const rptColors=['#2563eb','#0f766e','#c2410c','#7c3aed','#be123c','#475569'];
@@ -89,12 +89,12 @@ function rptWindow(title,subtitle,parent=null){
  const heading=rptEl('div');heading.append(rptEl('h2',title),rptEl('p',subtitle,'rpt-muted'));actions.append(rptButton(parent?'Wróć do raportu':'Zamknij',()=>dialog.close(),'rpt-primary'));head.append(heading,actions);dialog.append(head,nav,body);
  dialog.addEventListener('close',()=>{if(!suspended&&!dialog.open)win.dispose()});document.body.append(dialog);dialog.showModal();return win;
 }
-function rptFocus(win,{paths=[],points=[],title='',detail=''}){
+function rptFocus(win,{paths=[],points=[],title='',detail='',color='#f59e0b'}){
  if(rptMapLayer){rptMapLayer.remove();rptMapLayer=null}
  win.suspend();map.closePopup();
  const layer=L.layerGroup().addTo(map);rptMapLayer=layer;
- for(const p of paths.filter(p=>p.length>1))L.polyline(p,{color:'#f59e0b',weight:9,opacity:.9,pane:'busNetwork',interactive:false}).addTo(layer).bringToFront();
- for(const x of points){const m=L.circleMarker(x.p,{radius:8,color:'#92400e',fillColor:'#fbbf24',fillOpacity:1,weight:3}).addTo(layer);if(x.name){const t=rptEl('span',x.name);m.bindTooltip(t)}}
+ for(const p of paths.filter(p=>p.length>1))L.polyline(p,{color,weight:9,opacity:.9,pane:'busNetwork',interactive:false}).addTo(layer).bringToFront();
+ for(const x of points){const m=L.circleMarker(x.p,{radius:8,color,fillColor:color,fillOpacity:1,weight:3}).addTo(layer);if(x.name){const t=rptEl('span',x.name);m.bindTooltip(t)}}
  const all=[...paths.flat(),...points.map(x=>x.p)];if(!all.length){layer.remove();win.resume();return}
  if(all.length===1)map.setView(all[0],17);else map.fitBounds(L.latLngBounds(all),{padding:[45,45],maxZoom:17});
  const content=rptEl('div');content.append(rptEl('strong',title),rptEl('p',detail),rptButton('Wróć do raportu',()=>{returning=true;map.closePopup();win.resume()},'rpt-primary'));let returning=false;
@@ -141,6 +141,72 @@ function rptBars(parent,title,rows,labels=['Teraz'],max=null){
  if(!rows.length)card.append(rptEl('p','Brak danych.','rpt-muted'));parent.append(card);return card;
 }
 function rptDownload(name,data,type='application/json'){const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+
+const rptActions={
+ add:'Wzmocnij linię',reduce:'Ogranicz ofertę',review:'Sprawdź połączenie / usunięcie',
+ protect:'Chroń dostęp',schedule:'Ułóż kursy pod potoki',watch:'Blisko limitu',missing:'Przelicz potoki',keep:'Zostaw bez zmian',
+ tail:'Sprawdź skrócenie'
+};
+const rptTone={add:'red',reduce:'green',review:'green',protect:'amber',schedule:'amber',watch:'amber',missing:'gray',keep:'gray',tail:'green'};
+const rptDecisionColor={add:'#dc2626',reduce:'#15803d',review:'#15803d',tail:'#15803d',protect:'#d97706',schedule:'#d97706',watch:'#d97706',missing:'#64748b',keep:'#64748b'};
+function rptBadge(action){return rptEl('span',rptActions[action]||action,'rpt-badge rpt-'+(rptTone[action]||'gray'))}
+function rptVariant(o){return o?(fleetTypes[o.type]?.label||o.type)+' / '+rptNum(o.interval)+' min · '+o.buses+' poj.':'—'}
+function rptDecisionSections(win,lines,current,removal,dated){
+ const C=rptCols,occ=Number(getOccupancy());
+ const section=win.section('Decyzje: dodaj / zabierz');
+ const description=rptEl('p','Najpierw miejsca wymagające działania. Propozycje wynikają z obecnego potoku godzinowego, docelowego napełnienia '+rptNum(occ)+'% oraz kosztu pracy taboru. Nic nie jest zmieniane automatycznie.','rpt-muted');section.append(description);
+ if(!dated)section.append(rptEl('p','Uwaga: zapisane wyniki mogą nie odpowiadać bieżącej geometrii sieci. Przed wprowadzeniem zmian przelicz zapotrzebowanie.','rpt-decision-warning'));
+ if(!Number.isFinite(occ)||occ<=0||occ>100){section.append(rptEl('p','Ustaw docelowe napełnienie od 1 do 100%.'));return null}
+ const specs=lines.map(line=>{
+  const split=!!currentDirections(line),dirs=rptDirectionData(line).map(d=>({dir:d.dir,path:d.path,stops:d.stops,reverseLegacy:d.reverseLegacy,hasGeometry:d.hasGeometry,loads:Array.from({length:24},(_,h)=>split?d.raw?.loads?.[h*2]:line.loads?.[h*2+d.dir])}));
+  return {name:String(line.name),type:line.vehicleType,vehicleMode:line.vehicleMode,interval:Number(line.interval),cycleKm:cycleKm(line),boarding:line.dailyBoardings,directions:dirs,missingDirection:dirs.length!==(line.circular||line.oneWay?1:2)};
+ });
+ const decisions=reportDecisionModel.analyze(specs,{fleet:fleetTypes,occupancy:occ,removal}),missed=reportDecisionModel.hotspots(getMissedSnapshot());
+ const relation=new Map(lines.map(l=>[String(l.name),stopRelation(l)])),list=decisions.decisions.map((r,i)=>({...r,priority:i,relation:relation.get(r.name)}));
+ const counts=Object.fromEntries(Object.keys(rptActions).map(k=>[k,list.filter(r=>r.action===k).length]));
+ const interesting=['add','reduce','review','protect','schedule','watch','missing'];
+ const cardGrid=rptEl('div',null,'rpt-decision-cards');section.append(cardGrid);
+ const buttons=(label,filter,n,theme)=>{const b=rptButton('',()=>{table.select.value=filter;table.select.dispatchEvent(new Event('change'));table.input.value='';table.input.dispatchEvent(new Event('input'))},'rpt-decision-card rpt-card-'+theme);b.append(rptEl('strong',rptNum(n)),rptEl('span',label));cardGrid.append(b)};
+ buttons('Wzmocnić','add',counts.add,'red');buttons('Odchudzić','cut',counts.reduce+counts.review,'green');buttons('Chronić dostęp','protect',counts.protect,'amber');buttons('Sprawdzić rozkład','schedule',counts.schedule,'amber');buttons('Blisko limitu','watch',counts.watch,'gray');buttons('Wszystkie linie','all',list.length,'gray');
+ const jumpGrid=rptEl('div',null,'rpt-decision-jumps');section.append(jumpGrid);
+ const jump=(title,n,note,target,tone)=>{const b=rptButton('',()=>target().scrollIntoView({block:'start',behavior:'smooth'}),'rpt-decision-card rpt-card-'+tone);b.append(rptEl('strong',rptNum(n)),rptEl('span',title),rptEl('small',note));jumpGrid.append(b)};
+ jump('Obszarów bez dojścia',missed?.access.length??null,missed?.access.length?'Największy: '+rptNum(missed.access[0].n)+' podróży/dobę':'Wymaga aktualnego przypisania',()=>access,'red');
+ jump('Wspólnych odcinków z rezerwą',decisions.corridors.filter(r=>r.kind==='spare').length,'Do 35% wykorzystania w szczycie',()=>{shared._decisionFilter.value='spare';shared._decisionFilter.dispatchEvent(new Event('change'));return shared},'green');
+ jump('Końcówek do sprawdzenia',decisions.tails.filter(r=>r.action==='tail').length,'Słaby potok, inne linie na przystankach',()=>ends,'green');
+ const noUrgent=counts.add===0&&counts.reduce===0&&counts.review===0;
+ if(noUrgent)section.append(rptEl('div','Nie znaleziono przeciążonych linii ani oczywistych oszczędności samej pojemności. Szukaj rezerwy w słabych końcówkach i wspólnych odcinkach poniżej.','rpt-decision-ok'));
+ const table=rptTable(section,[
+  C('Decyzja / priorytet',r=>r.priority,r=>rptBadge(r.action)),
+  C('Linia i relacja',r=>r.name,r=>{const box=rptEl('div',null,'rpt-decision-line');box.append(rptLineLink(win,r.name),rptEl('small',r.relation||'—'));return box}),
+  C('Aktualnie',r=>r.current?.interval,r=>rptVariant(r.current)),
+  C('Propozycja',r=>r.best?.interval,r=>['add','reduce'].includes(r.action)?rptVariant(r.best):r.action==='review'?'Sprawdź alternatywy OD':r.action==='protect'?'Nie usuwaj w ciemno':r.action==='schedule'?'Kursy o godzinach popytu':'—'),
+  C('Szczyt / limit os./h',r=>r.util,r=>r.peak==null?'—':rptNum(r.peak)+' / '+rptNum(r.current.capacity)+' ('+rptNum(100*r.util)+'%)'),
+  C('Δ poj.',r=>['add','reduce'].includes(r.action)?r.delta:null,r=>['add','reduce'].includes(r.action)&&r.delta!=null?(r.delta>0?'+':'')+r.delta:'—'),
+  C('Δ kosztu',r=>['add','reduce'].includes(r.action)?-r.saving:null,r=>['add','reduce'].includes(r.action)&&r.saving!=null?(r.saving<0?'+':'')+rptNum(-r.saving):'—'),
+  C('Powód / mapa',r=>r.reason,r=>{const box=rptEl('div',null,'rpt-decision-reason');box.append(rptEl('span',r.reason));if(r.hot&&r.peak>0)box.append(rptButton('Odcinek szczytowy',()=>rptFocus(win,{paths:[r.hot.path],points:[{p:r.hot.a.p,name:r.hot.a.name},{p:r.hot.b.p,name:r.hot.b.name}],title:'Linia '+r.name+' · '+rptHour(r.hot.hour),detail:rptNum(r.peak)+' os./h · limit '+rptNum(r.current.capacity),color:rptDecisionColor[r.action]})));box.append(rptLineLink(win,r.name,true));return box})
+ ],list,{sort:0,pageSize:12,search:'Numer lub relacja linii',searchBy:r=>[r.name,r.relation,r.reason],filters:[['action','Wymaga uwagi'],['add','Wzmocnij'],['cut','Ogranicz / sprawdź usunięcie'],['protect','Chroń dostęp'],['schedule','Sprawdź rozkład'],['watch','Blisko limitu'],['missing','Brak danych'],['all','Wszystkie']],match:(r,v)=>v==='all'||v==='action'&&interesting.includes(r.action)||v==='cut'&&['reduce','review'].includes(r.action)||v===r.action});
+ section.append(rptEl('p','Zmiana kosztu to względny wskaźnik MILP, nie kwota w PLN. Sugestie dotyczą każdej linii osobno i obecnego przypisania pasażerów. Po edycji trzeba ponownie sprawdzić sieć; takty bardzo rzadkie wymagają osobnego rozkładu jazdy.','rpt-muted'));
+ const nearest=p=>{let best=null,d=Infinity;for(const s of current.stops){const z=Math.hypot((s.p[0]-p[0])*111.195,(s.p[1]-p[1])*70);if(z<d){best=s;d=z}}return best&&d<=1.5?'okolice '+best.name:p.map(x=>x.toFixed(5)).join(', ')};
+ const access=win.section('Gdzie dodać dostęp');
+ if(!missed)access.append(rptEl('p','Brak aktualnych danych nieobsłużonych podróży – przelicz zapotrzebowanie.','rpt-muted'));
+ else{
+  rptKpis(access,[['Brak dojścia',rptNum(missed.noAccess),'podróży/dobę'],['Spadek atrakcyjności dojścia',rptNum(missed.partial),'brak lokalizacji tej części utraty w zapisanym wyniku'],['Obszary bez dojścia',rptNum(missed.access.length),'komórki ~500 m']]);
+  access.append(rptEl('p','Zacznij od największych skupisk: sprawdź możliwość dodania przystanku, przesunięcia go albo przedłużenia linii. Punkty to ważone środki komórek ~500 m, a nazwy oznaczają okolice najbliższego istniejącego przystanku. Dla podróży bez dojścia na obu końcach oba obszary są wskazane osobno.','rpt-muted'));
+  const places=missed.access.map(r=>({...r,name:nearest(r.p)}));
+  rptTable(access,[C('Obszar',r=>r.name,r=>rptPoint(win,r.p,r.name,rptNum(r.n)+' podróży/dobę bez dojścia w tej komórce')),C('Podróże/dobę',r=>r.n),C('Sugestia',()=> 'Sprawdź dojście lub nowy przystanek')],places,{sort:1,desc:true,pageSize:12,search:'Obszar'});
+  if(missed.connections.length){access.append(rptEl('h4','Brak połączenia mimo dostępnych przystanków'));rptTable(access,[C('Od',r=>nearest(r.p),r=>rptPoint(win,r.p,nearest(r.p))),C('Do',r=>nearest(r.other),r=>rptButton(nearest(r.other),()=>rptFocus(win,{points:[{p:r.p,name:nearest(r.p)},{p:r.other,name:nearest(r.other)}],title:'Nieobsługiwana relacja',detail:rptNum(r.n)+' podróży / dobę',color:'#dc2626'}))),C('Podróże/dobę',r=>r.n)],missed.connections,{sort:2,desc:true,pageSize:10})}
+ }
+ const shared=win.section('Wspólne odcinki: gdzie zmienić ofertę');
+ shared.append(rptEl('p','Kierunkowe odcinki drogowe z identycznymi parami wierzchołków. Odcinki z brakującymi danymi lub powtórnym przejazdem tej samej linii pomijamy. Pokazujemy sumę potoków w tej samej godzinie i sumę pojemności linii. Wolne miejsca na wspólnej drodze nie oznaczają jeszcze wspólnej relacji pasażerów.','rpt-muted'));
+ const sharedLabel={over:'Wzmocnij korytarz',tight:'Sprawdź rezerwę',spare:'Sprawdź ograniczenie'};
+ const sharedColor={over:'red',tight:'amber',spare:'green'};
+ const corridors=decisions.corridors.map((r,i)=>({...r,priority:i,from:nearest(r.path[0]),to:nearest(r.path.at(-1))}));
+ const corridorTable=rptTable(shared,[C('Ocena',r=>r.priority,r=>rptEl('span',sharedLabel[r.kind],'rpt-badge rpt-'+sharedColor[r.kind])),C('Odcinek',r=>r.from+' → '+r.to,r=>rptButton(r.from+' → '+r.to,()=>rptFocus(win,{paths:[r.path],points:[{p:r.hot[0],name:'Przekrój szczytowy'}],title:'Wspólny odcinek · '+r.names.join(', '),detail:rptNum(r.peak)+' / '+rptNum(r.capacity)+' os./h · '+rptHour(r.hour),color:r.kind==='over'?'#dc2626':r.kind==='spare'?'#15803d':'#d97706'}))),C('Linie',r=>r.names.join(', '),r=>rptLineLinks(win,r.names)),C('km',r=>r.km),C('Szczyt os./h',r=>r.peak),C('Limit os./h',r=>r.capacity),C('Wykorzystanie %',r=>100*r.util),C('Godzina',r=>r.hour,r=>rptHour(r.hour))],corridors,{sort:0,pageSize:15,search:'Linia lub odcinek',searchBy:r=>[...r.names,r.from,r.to],filters:[['all','Wszystkie wskazania'],['over','Przeciążone'],['tight','≥ 90% limitu'],['spare','≤ 35% limitu']],match:(r,v)=>v==='all'||r.kind===v});shared._decisionFilter=corridorTable.select;
+ const ends=win.section('Słabe końcówki tras');
+ ends.append(rptEl('p','Odcinki od terminala długości co najmniej 1 km, na których nawet w szczycie wykorzystano do 25% docelowej pojemności. Przystanki bez innej linii w tym samym punkcie są chronione. Wsiadania + wysiadania to operacje na przystankach, nie liczba unikalnych podróży.','rpt-muted'));
+ rptTable(ends,[C('Ocena',r=>r.action,r=>rptBadge(r.action)),C('Linia',r=>r.name,r=>rptLineLink(win,r.name)),C('Końcówka',r=>r.a.name+' → '+r.b.name,r=>rptButton(r.a.name+' → '+r.b.name,()=>rptFocus(win,{paths:[r.path],points:[{p:r.a.p,name:r.a.name},{p:r.b.p,name:r.b.name}],title:'Słaba końcówka · '+r.name,detail:rptNum(r.km)+' km · '+rptNum(r.peak)+' os./h · '+r.unshared+' przystanków bez innej linii',color:rptDecisionColor[r.action]}))),C('km',r=>r.km),C('Szczyt os./h',r=>r.peak),C('Wsiada + wysiada / dobę',r=>r.affected),C('Bez alternatywy',r=>r.unshared),C('Inne linie',r=>r.alt.join(', '),r=>rptLineLinks(win,r.alt))],decisions.tails,{sort:3,desc:true,pageSize:15,search:'Linia lub przystanek',searchBy:r=>[r.name,r.a.name,r.b.name,...r.alt],filters:[['tail','Sprawdź skrócenie'],['protect','Chroń dostęp'],['all','Wszystkie']],match:(r,v)=>v==='all'||r.action===v});
+ return {decisions,missed};
+}
 function openNetworkReport(){
  const lines=getLines(),{latestReport:saved,previousReport:old}=getReports(),current=networkReport(lines,saved?.assignment||null),prior=new Map((old?.rows||[]).map(r=>[String(r.name),r]));
  const dated=saved?.date&&saved.rows?.length===current.rows.length&&current.rows.every(r=>{const s=saved.rows.find(x=>String(x.name)===String(r.name));return s&&['boarding','peak','km','interval','type','buses'].every(k=>s[k]===r[k])});
@@ -149,6 +215,7 @@ function openNetworkReport(){
  const C=rptCols,F=r=>String(r.name),lineMap=r=>rptLineLink(win,r.name),analysis=r=>rptLineLink(win,r.name,true);
  const previous=r=>prior.get(F(r))?.boarding??null;
  const rows=current.rows.map(r=>({...r,relation:lines.find(l=>String(l.name)===F(r))?stopRelation(lines.find(l=>String(l.name)===F(r))):'—',before:previous(r),change:rptDelta(r.boarding,previous(r)),capacity:r.peak!=null&&r.interval>0&&fleetTypes[r.type]?r.peak*r.interval/(60*fleetTypes[r.type].capacity)*100:null}));
+ const removal=removalCandidates(lines),decisionReport=rptDecisionSections(win,lines,current,removal,dated);
  const overview=win.section('Podsumowanie');
  rptKpis(overview,[['Linie',rptNum(current.totals.lines)],['Przystanki',rptNum(current.totals.stops)],['Wsiadania / dobę',rptNum(current.totals.boarding)],['Pojazdy',rptNum(current.totals.buses)],['Bez pasażerów',rptNum(current.totals.zero)],['Powyżej docelowego napełnienia',rptNum(current.totals.overloaded)]]);
  if(old)overview.append(rptEl('p','Porównanie z '+new Date(old.date).toLocaleString('pl-PL'),'rpt-muted'));
@@ -168,7 +235,7 @@ function openNetworkReport(){
   const detail=(opt.lineResults||[]).map(r=>({...r,over:r.verifiedPeak>r.capacity+1e-5,diff:r.verifiedPeak-r.modelPeak}));
   rptTable(sec,[C('Linia',F,lineMap),C('Plan: wsiadania',r=>r.modelBoarding),C(frozen?'Odtworzone wsiadania':'Weryfikacja: wsiadania',r=>r.verifiedBoarding),C('Plan: szczyt os./h',r=>r.modelPeak),C(frozen?'Odtworzony szczyt os./h':'Weryfikacja: szczyt os./h',r=>r.verifiedPeak),C('Limit os./h',r=>r.capacity),C('Różnica szczytu',r=>r.diff),C('Ocena',r=>r.over?'Przeciążenie':'OK')],detail,{sort:6,desc:true,search:'Numer linii',searchBy:r=>[r.name],filters:[['all','Wszystkie'],['over','Przeciążone']],match:(r,v)=>v==='all'||r.over});
  }
- const charts=win.section('Wykresy'),grid=rptEl('div',null,'rpt-chart-grid');charts.append(grid);
+ const charts=win.section('Wykresy porównawcze'),chartDetails=rptEl('details'),grid=rptEl('div',null,'rpt-chart-grid');chartDetails.append(rptEl('summary','Rozwiń wykresy'),grid);charts.append(chartDetails);
  const ranked=rows.filter(r=>r.boarding!=null).sort((a,b)=>b.boarding-a.boarding).slice(0,12);
  rptBars(grid,'Największe potoki – wsiadania / dobę',ranked.map(r=>({label:lineMap(r),values:old?[r.boarding,r.before]:[r.boarding]})),old?['Teraz','Poprzednio']:['Teraz']);
  const intervals=[['do 15',r=>r.interval<=15],['16–30',r=>r.interval>15&&r.interval<=30],['31–60',r=>r.interval>30&&r.interval<=60],['61–119',r=>r.interval>60&&r.interval<120],['≥ 120',r=>r.interval>=120]];
@@ -184,11 +251,7 @@ function openNetworkReport(){
  rptBars(stopSection,'Największe węzły – wsiadania i wysiadania / dobę',stopRows.filter(r=>r.known).sort((a,b)=>(b.board+b.alight)-(a.board+a.alight)).slice(0,10).map(r=>({label:stopMap(r),values:[r.board,r.alight]})),['Wsiada','Wysiada']);
  rptTable(stopSection,[C('Przystanek',r=>r.name+' '+r.k,stopMap),C('Wsiadania przed',r=>r.before),C('Wsiada',r=>r.board),C('Wysiada',r=>r.alight),C('Mieszkańcy 300 m',r=>r.population?.[0]),C('500 m',r=>r.pop),C('800 m',r=>r.population?.[2]),C('Linie',r=>r.lines.join(', '),r=>rptLineLinks(win,r.lines))],stopRows,{sort:2,desc:true,search:'Przystanek, współrzędne lub linia',searchBy:r=>[r.name,r.k,...r.lines],filters:[['all','Wszystkie przystanki'],['zero','Bez pasażerów'],['low','Dużo mieszkańców, mały potok'],['unknown','Brak danych']],match:(r,v)=>v==='all'||v==='zero'&&r.board===0&&r.alight===0||v==='low'&&r.known&&r.pop>=2000&&r.board<100||v==='unknown'&&!r.known});
  stopSection.append(rptEl('p','Ludność w promieniu liczona w linii prostej; nie należy sumować mieszkańców z nakładających się zasięgów.','rpt-muted'));
- const issues=win.section('Problemy');
- for(const [name,list] of [['Bez pasażerów',rows.filter(r=>r.boarding===0)],['Takt ≥ 120 min',rows.filter(r=>r.interval>=120)],['Powyżej docelowego napełnienia',rows.filter(r=>r.overloaded)],['Brak wyniku przydziału',rows.filter(r=>r.boarding==null)]]){
-  const block=rptEl('div',null,'rpt-issue');block.append(rptEl('strong',name+' · '+list.length),rptLineLinks(win,list.map(r=>r.name)));issues.append(block);
- }
- const removalSection=win.section('Kandydaci do skrócenia'),removal=removalCandidates(lines);
+ const removalSection=win.section('Słabe linie – dane szczegółowe');
  removalSection.append(rptEl('p','Próg roboczy: < 20 wsiadań/dobę lub < 0,1 wsiadania/wozokm. Wozokilometry dla 18 h kursowania; utrata dostępu według promienia dojścia w linii prostej, przy usunięciu jednej linii. Alternatywna linia nie gwarantuje tej samej relacji OD.','rpt-muted'));
  rptTable(removalSection,[C('Linia',F,lineMap),C('Wsiadania',r=>r.board),C('Wozokm/dobę',r=>r.vehicleKm),C('Wejścia/wozokm',r=>r.efficiency,r=>r.efficiency?.toFixed(3)??'—'),C('Śr. napełnienie',r=>r.averageLoad,r=>r.averageLoad?.toFixed(2)??'—'),C('Ludność bez dostępu',r=>r.pop),C('Przystanki bez alternatywy',r=>r.unique),C('Alternatywne linie',r=>r.alternatives.join(', '),r=>rptLineLinks(win,r.alternatives)),C('Ocena',r=>r.status)],removal,{sort:3,filters:[['weak','Słabe linie i brak danych'],['candidate','Kandydaci'],['protect','Chronić dostępność'],['all','Wszystkie linie']],match:(r,v)=>v==='all'||v==='weak'&&r.status!=='Poza progiem'||v==='candidate'&&r.candidate||v==='protect'&&r.status==='Chronić dostępność'});
  const settlements=win.section('Miejscowości'),vInfo=rptEl('p','Wczytywanie danych…','rpt-muted');settlements.append(vInfo);let settlementPopulation=null;
@@ -197,7 +260,7 @@ function openNetworkReport(){
  const workplaces=win.section('Zakłady pracy'),jInfo=rptEl('p','Wczytywanie danych…','rpt-muted');workplaces.append(jInfo);let workplaceCoverage=null;
  const jobsTable=rptTable(workplaces,[C('Zakład',r=>r.name,r=>rptPoint(win,r.p,r.name,r.status)),C('Pracownicy',r=>r.employees),C('Przypisani',r=>r.assigned),C('Dojazdy/dobę',r=>r.trips),C('Potencjał KZ',r=>r.potential),C('Przystanek (m)',r=>r.nearest),C('Zasięg (m)',r=>r.radius),C('Linie',r=>r.lines.join(', '),r=>rptLineLinks(win,r.lines)),C('Takt min',r=>r.bestInterval),C('Status',r=>r.status)],[],{sort:1,desc:true,search:'Nazwa zakładu',searchBy:r=>[r.name],filters:[['poor','Brak obsługi lub rzadkie kursy'],['all','Wszystkie'],['none','Bez przystanku'],['rare','Rzadkie kursy']],match:(r,v)=>v==='all'||v==='poor'&&r.status!=='Przystanek dostępny'||v==='none'&&!r.lines.length||v==='rare'&&r.status==='Rzadkie kursy'});
  workplaceCoverageReport().then(data=>{workplaceCoverage=data;const missing=data.filter(j=>!j.lines.length);jInfo.textContent='Zakłady: '+data.length+' · bez przystanku: '+missing.length+' · pracownicy bez przystanku: '+rptNum(missing.reduce((n,j)=>n+j.employees,0))+' · odległości w linii prostej; dostępność nie oznacza przypisania pasażerów.';jobsTable.setRows(data)}).catch(e=>{jInfo.textContent='Błąd: '+e.message});
- win.actions.prepend(rptButton('Eksport JSON',()=>rptDownload('raport-sieci.json',JSON.stringify({current,previous:old,workplaceCoverage,removal,settlementPopulation})),'rpt-secondary'));
+ win.actions.prepend(rptButton('Eksport JSON',()=>rptDownload('raport-sieci.json',JSON.stringify({current,previous:old,workplaceCoverage,removal,settlementPopulation,decisionReport})),'rpt-secondary'));
 }
 function showReportLine(line,parent=null){
  const d=line.diag||lineDiagnostics.get(line);if(!d||!Array.isArray(d.hours)||!Array.isArray(d.od)||!Array.isArray(d.jobs)){alert('Przelicz zapotrzebowanie całej sieci, aby uzyskać analizę tej linii.');return}
