@@ -225,7 +225,7 @@ function openNetworkReport(){
  if(['joint-leg-milp-v1','fixed-demand-milp-v2'].includes(current.optimizer?.method)){
   const opt=current.optimizer,sec=win.section('Optymalizacja korytarzowa (MILP)'),sol=opt.solver,frozen=opt.method==='fixed-demand-milp-v2';
   sec.append(rptEl('p',opt.valid?(frozen?'Kontrola bilansu i pojemności OK — stały popyt, bez ponownego wyboru tras.':'Weryfikacja OK — brak przeciążonych linii i spadku sumy obsługiwanych podróży.'):'UWAGA: wariant eksperymentalny nie przeszedł weryfikacji.','rpt-issue'));
-  rptKpis(sec,[['Przypisania całej sieci',rptNum(opt.assignmentPasses)],['Grupy relacji',rptNum(sol.groups)],['Grupy ze wspólnymi liniami',rptNum(sol.flexibleGroups)],['Status solvera',sol.optimal?'Optimum (tolerancja 1%)':'Dopuszczalny plan'],['Koszt względny przed',rptNum(opt.prior.cost)],['Koszt względny po',rptNum(opt.verified.cost)]]);
+  rptKpis(sec,[['Przypisania całej sieci',rptNum(opt.assignmentPasses)],['Grupy relacji',rptNum(sol.groups)],['Grupy ze wspólnymi liniami',rptNum(sol.flexibleGroups)],['Status solvera',sol.optimal?'Optimum (tolerancja 1%)':sol.fallback?'Plan awaryjny (nieoptymalny)':'Dopuszczalny plan'],['Koszt względny przed',rptNum(opt.prior.cost)],['Koszt względny po',rptNum(opt.verified.cost)]]);
   rptSimple(sec,['Wskaźnik','Przed zmianą','Weryfikacja','Zmiana'],[
    ['Pojazdy',rptNum(opt.prior.buses),rptNum(opt.verified.buses),rptDeltaText(opt.verified.buses,opt.prior.buses)],
    ['Obsłużone podróże (baza 30 min)',rptNum(opt.baseline.served),rptNum(opt.verified.served),rptDeltaText(opt.verified.served,opt.baseline.served)],
@@ -300,5 +300,40 @@ function showReportLine(line,parent=null){
  fetch('/api/workplaces.php').then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json()}).then(data=>{const by=new Map();for(const f of data.features||[]){if(f.geometry?.type!=='Point')continue;const p=[f.geometry.coordinates[1],f.geometry.coordinates[0]],k=key(p);if(!by.has(k))by.set(k,[]);by.get(k).push({p,name:f.properties?.name||f.id})}jobsTable.setRows(d.jobs.map(v=>{const list=by.get(v.k)||[];return {...v,name:list.map(x=>x.name).join(', ')||v.k,p:list.length===1?list[0].p:null}}));jobInfo.textContent='Nazwy dopasowane do komórek modelu; przy kilku obiektach w komórce nie wskazujemy jednego zakładu jako celu.'}).catch(e=>{jobInfo.textContent='Nie wczytano nazw zakładów: '+e.message;jobsTable.setRows(d.jobs.map(v=>({...v,name:v.k})))});
 }
 
- return {rptNetworkStops,openNetworkReport,showReportLine,rptDirectionData,rptSegmentLoads,rptLinePeak,rptCompare};
+ function showMilpFailure(routes,plans,options,diagnostic){
+  const win=rptWindow('Brak dopuszczalnego planu MILP','Diagnoza ostatniej próby • nie zapisano zmian');
+  const sec=win.section('Gdzie brakuje pojemności');
+  const rows=diagnostic.bottlenecks.map(b=>{
+   const line=routes[b.line],plan=plans[b.plan],opt=options[b.line].reduce((a,c)=>c.capacity>a.capacity?c:a);
+   const fullPath=plan.directionIndex!=null?currentDirections(line)?.[plan.directionIndex]?.path:line.path;
+   const reverse=b.direction===1;
+   let from=b.fromIndex,to=b.toIndex;
+   // Expand only the stop labels, not the highlighted bottleneck geometry.
+   // Legacy reverse plans use original path indices; directional plans already
+   // use indices in their physical direction of travel.
+   const dirs=rptDirectionData(line);
+   const dir=dirs.find(d=>d.dir===(plan.directionIndex??(reverse?1:0)));
+   let a,z;
+   if(dir?.stops?.length&&fullPath?.length){
+    const first=reverse?fullPath.length-1-to:from,last=reverse?fullPath.length-1-from:to;
+    a=dir.stops.filter(s=>s.i<=first).at(-1);z=dir.stops.find(s=>s.i>=last);
+   }
+   const path=fullPath?.slice(from,to+1)||[];if(reverse)path.reverse();
+   const label=(a?.name||'Punkt '+(reverse?to:from))+' → '+(z?.name||'Punkt '+(reverse?from:to));
+   return {...b,name:String(line.name),path,label,opt,a,z};
+  });
+  rptKpis(sec,[['Linie z niedoborem',rptNum(rows.length)],['Brakująca pojemność',rptNum(diagnostic.totalExtra),'suma dodatkowej pojemności os./h/kier. na liniach, nie liczba utraconych podróży'],['Diagnoza',diagnostic.optimal?'Minimalna suma niedoborów':'Przykładowy wariant','cały popyt zachowany']]);
+  sec.append(rptEl('p','Solver sprawdził maksymalną dozwoloną ofertę każdej linii. Poniżej jeden wariant rozdziału całego popytu z niedoborem pojemności. Na wspólnym korytarzu niedobór może zostać przeniesiony na inną linię; nie każda pozycja wymaga niezależnego wzmocnienia. Kliknij odcinek, aby pokazać go na mapie.'));
+  rptTable(sec,[
+   rptCols('Linia',r=>r.name),rptCols('Odcinek',r=>r.label,(r,v)=>r.path.length>1?rptButton(v,()=>rptFocus(win,{paths:[r.path],title:'Linia '+r.name+' · niedobór pojemności',detail:r.label+' · '+rptHour(r.hour)+' · '+rptNum(r.needed)+' / '+rptNum(r.maxCapacity)+' os./h/kier.',color:'#dc2626'})):v),
+   rptCols('Godzina',r=>r.hour,(r,v)=>rptHour(v)),
+   rptCols('Popyt os./h/kier.',r=>r.needed),rptCols('Maks. oferta',r=>r.maxCapacity),rptCols('Brakuje',r=>r.extra),
+   rptCols('Maksymalny wariant',r=>(fleetTypes[r.opt.type]?.label||r.opt.type)+' co '+rptNum(r.opt.interval)+' min'),
+   rptCols('Przyczyna',r=>r.exclusive?'Popyt bez alternatywy przekracza limit':'Niedobór przy wspólnym podziale')
+  ],rows,{sort:5,desc:true,search:'Szukaj linii lub odcinka…'});
+  const help=win.section('Co zmienić');
+  help.append(rptEl('p','Jeżeli linia ma narzucony typ taboru, sprawdź ustawienie Auto lub większy autobus. Jeśli już osiąga maksymalną ofertę, rozważ dodatkowe połączenie obsługujące tę samą relację lub zmianę przebiegu sąsiedniej linii. Nie obniżaj popytu tylko po to, aby solver się zmieścił. Następnie przelicz sieć ponownie.'));
+  return win;
+ }
+ return {rptNetworkStops,openNetworkReport,showReportLine,rptDirectionData,rptSegmentLoads,rptLinePeak,rptCompare,showMilpFailure};
 }

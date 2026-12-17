@@ -36,3 +36,15 @@ python3 -m unittest discover -s tests
 node tests/test_bus_assignment_groups.cjs
 node tests/test_fixed_demand.cjs
 ```
+
+Jeżeli główny MILP nie znajduje planu, dodatkowy model ciągły (limit 12 s)
+zachowuje wszystkie grupy popytu i minimalizuje łączną dodatkową pojemność
+powyżej maksymalnych dozwolonych wariantów. Raport diagnozy pokazuje godzinę,
+kierunek, odcinek, pojemność wymaganą i dopuszczalną, oraz czy popyt wyłączny
+sam przekracza limit. Niedobory na wspólnych odcinkach są jednym z możliwych
+rozdziałów, nie liczbą nieobsłużonych pasażerów. Przy braku dowodu optimum
+diagnoza jest przykładowa. Nie zapisuje się przeciążonego planu. Jeśli model
+ciągły znajduje rozdział bez niedoborów, dobiera się warianty taboru i sprawdza
+pełną macierz ograniczeń MILP; taki plan awaryjny wymaga potwierdzenia zapisu
+i nie jest oznaczany jako optimum. Model wejściowy z diagnozą można pobrać
+z profilera ostatniej próby.

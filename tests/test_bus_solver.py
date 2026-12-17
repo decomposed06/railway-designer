@@ -66,8 +66,50 @@ class CorridorTest(unittest.TestCase):
 
     def test_infeasible_capacity_rejected(self):
         self.data["groups"] = [[8, 121, [[0, 0, 1]]]]
-        with self.assertRaises(ValueError):
-            solver.solve(self.data)
+        r = solver.solve(self.data)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["diagnostic"]["kind"], "capacity")
+        bottleneck = r["diagnostic"]["bottlenecks"][0]
+        self.assertEqual((bottleneck["line"], bottleneck["hour"], bottleneck["fromIndex"], bottleneck["toIndex"]), (0, 8, 0, 1))
+        self.assertTrue(bottleneck["exclusive"])
+        self.assertAlmostEqual(bottleneck["extra"], 1.)
+        self.assertAlmostEqual(bottleneck["needed"], 121.)
+        self.assertAlmostEqual(bottleneck["maxCapacity"], 120.)
+
+    def test_shared_capacity_conflict_diagnosed(self):
+        self.data["groups"] = [[8, 230, [[0, 0, 1], [1, 0, 1]]]]
+        r = solver.solve(self.data)
+        self.assertFalse(r["ok"])
+        d = r["diagnostic"]
+        self.assertEqual(d["kind"], "capacity")
+        self.assertTrue(d["optimal"])
+        self.assertAlmostEqual(d["totalExtra"], 10.)
+        self.assertTrue(all(not b["exclusive"] for b in d["bottlenecks"]))
+        # The structured error must cross the PHP/JSON API.
+        import json
+        json.dumps(r, allow_nan=False)
+
+    def test_infeasible_status_but_feasible_allocation_fallback(self):
+        import scipy.optimize
+        from unittest.mock import patch
+        original = scipy.optimize.milp
+        calls = 0
+
+        def fake_first(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return scipy.optimize.OptimizeResult(x=None, status=2, message="test false infeasible")
+            return original(*args, **kwargs)
+
+        self.data["returnAllocations"] = True
+        with patch.object(scipy.optimize, "milp", side_effect=fake_first):
+            r = solver.solve(self.data)
+        self.assertTrue(r["ok"])
+        self.assertFalse(r["optimal"])
+        self.assertEqual(r["fallback"]["diagnostic"]["kind"], "feasibleAllocation")
+        self.assertAlmostEqual(sum(r["lineBoardings"]), 120.)
+        self.assertAlmostEqual(sum(r["allocations"][0][1]), 100.)
 
 
 if __name__ == "__main__":

@@ -132,8 +132,7 @@ def solve(data):
                     e[a].append((col, v))
                     e[b].append((col, -v))
         if columns:
-            if exact_allocation:
-                group_columns.append((group_index, columns, demand))
+            group_columns.append((group_index, columns, demand))
             row(((c, 1.) for c in columns), demand, demand)
 
     fixed_peaks = [0.] * len(options)
@@ -166,30 +165,121 @@ def solve(data):
                          (np.frombuffer(rr, dtype=np.int32), np.frombuffer(cc, dtype=np.int32))),
                         shape=(len(lo), len(obj))).tocsc()
     lb, ub = np.asarray(lo), np.asarray(hi)
+    def normalize(x):
+        # HiGHS uses a numerical tolerance. Restore exact group conservation.
+        # The complete constraint matrix is checked after normalization.
+        for _, cols, demand in group_columns:
+            values = np.maximum(0., x[cols])
+            total = values.sum()
+            if total > 0.:
+                x[cols] = values * (demand / total)
+            else:
+                x[cols] = 0.
+                x[cols[0]] = demand
+
+    def depth_profile(x):
+        peaks = [0.] * len(options)
+        hot = [None] * len(options)
+        for (p, h, direction), positions in events.items():
+            load = fixed = 0.
+            ordered = sorted(positions.items())
+            for k, (pos, changes) in enumerate(ordered):
+                for col, delta in changes:
+                    if col == -1:
+                        fixed += delta
+                        load += delta
+                    else:
+                        load += delta * x[col]
+                line = plan_lines[p]
+                if pos < lengths[p] - 1 and load > peaks[line]:
+                    end = ordered[k + 1][0] if k + 1 < len(ordered) else lengths[p] - 1
+                    peaks[line] = load
+                    hot[line] = {"line": line, "plan": p, "hour": h, "direction": direction,
+                                 "fromIndex": pos, "toIndex": end, "needed": float(load), "fixed": float(max(0., fixed))}
+        return peaks, hot
+
+    def diagnose():
+        # All service alternatives are independent between lines. Selecting
+        # each line's maximum capacity can only make routing easier. Remove
+        # the service-choice rows, use continuous allocations, and minimize
+        # the sum of *additional* hourly line capacities above those maxima.
+        # This keeps every passenger group, including exclusive legs.
+        cols = np.flatnonzero(np.asarray(integer) == 0)
+        reduced = matrix[2 * len(options):, :][:, cols].tocsc()
+        cap_positions = np.searchsorted(cols, np.asarray(capvars))
+        shift = np.zeros(len(cols))
+        shift[cap_positions] = np.asarray(upper)[capvars]
+        diag_upper = np.asarray(upper)[cols].copy()
+        diag_upper[cap_positions] = np.inf
+        objective = np.zeros(len(cols))
+        objective[cap_positions] = 1.
+        offset = reduced @ shift
+        diag_lb, diag_ub = lb[2 * len(options):] - offset, ub[2 * len(options):] - offset
+        relaxed = milp(objective, bounds=Bounds(np.zeros(len(cols)), diag_upper),
+                       constraints=LinearConstraint(reduced, diag_lb, diag_ub),
+                       options={"time_limit": 12.})
+        if relaxed.x is None:
+            return None, {"kind": "unavailable", "status": int(relaxed.status)}
+        z = np.zeros(len(obj))
+        z[cols] = relaxed.x + shift
+        if not np.isfinite(z).all():
+            return None, {"kind": "unavailable", "status": int(relaxed.status)}
+        normalize(z)
+        peaks, hot = depth_profile(z)
+        deficits = []
+        for i, cap in enumerate(np.asarray(upper)[capvars]):
+            if peaks[i] > cap + 1e-5 and hot[i]:
+                deficits.append({**hot[i], "maxCapacity": float(cap), "extra": float(peaks[i] - cap),
+                                 "exclusive": bool(hot[i]["fixed"] > cap + 1e-5)})
+        deficits.sort(key=lambda d: -d["extra"])
+        diagnostic = {"kind": "capacity" if deficits else "feasibleAllocation",
+                      "optimal": relaxed.status == 0, "totalExtra": sum(d["extra"] for d in deficits),
+                      "bottlenecks": deficits}
+        if deficits:
+            return None, diagnostic
+        # The LP found a feasible allocation under maximum allowable capacity.
+        # Pick the cheapest service for each line that can carry those peaks.
+        # The result is checked against every original constraint below and is
+        # explicitly labelled a fallback, not an optimal MILP solution.
+        for i, candidates in enumerate(choicevars):
+            feasible = [(obj[col], choice, col, cap) for choice, col, cap in candidates
+                        if cap + 1e-5 >= peaks[i]]
+            if not feasible:
+                return None, {"kind": "unavailable", "status": int(relaxed.status)}
+            _, _, col, cap = min(feasible)
+            z[col] = 1.
+            z[capvars[i]] = cap
+        return z, diagnostic
+
     result = milp(np.asarray(obj), integrality=np.asarray(integer),
                   bounds=Bounds(lower, upper), constraints=LinearConstraint(matrix, lb, ub),
                   options={"time_limit": 40., "mip_rel_gap": .01})
+    fallback = None
     if result.x is None:
-        raise ValueError("Brak dopuszczalnego planu MILP (" + str(result.message) + ")")
-    x = result.x.copy()
-    mask = np.asarray(integer, dtype=bool)
-    x[mask] = np.round(x[mask])
-    # HiGHS may consider tiny passenger groups satisfied within its numerical
-    # feasibility tolerance. Make every returned allocation exactly conserve
-    # demand, then recheck the complete constraint matrix.
-    for _, cols, demand in group_columns:
-        values = np.maximum(0., x[cols])
-        total = values.sum()
-        if total > 0.:
-            x[cols] = values * (demand / total)
-        else:
-            x[cols] = 0.
-            x[cols[0]] = demand
+        # Distinguish real capacity conflicts from numerical infeasibility or
+        # a solver time limit without an incumbent. The API has a 65 s budget.
+        x, diagnostic = diagnose()
+        if x is None:
+            if diagnostic["kind"] == "capacity":
+                error = "Brak dopuszczalnego planu MILP: niedostateczna maksymalna pojemność linii"
+            else:
+                error = "Brak dopuszczalnego planu MILP (" + str(result.message) + ")"
+            return {"ok": False, "error": error, "diagnostic": diagnostic}
+        fallback = {"reason": str(result.message), "diagnostic": diagnostic}
+    else:
+        x = result.x.copy()
+        mask = np.asarray(integer, dtype=bool)
+        x[mask] = np.round(x[mask])
+        if exact_allocation:
+            normalize(x)
     actual = matrix @ x
     # Never label a time-limited incumbent feasible without checking it.
     if (not np.isfinite(x).all() or np.any(x < np.asarray(lower) - 1e-6)
             or np.any(x > np.asarray(upper) + 1e-6)
             or np.any(actual < lb - 1e-5) or np.any(actual > ub + 1e-5)):
+        if fallback is not None:
+            return {"ok": False, "error": "Solver nie zwrócił planu spełniającego ograniczenia",
+                    "diagnostic": {"kind": "numerical", "details": fallback["diagnostic"]}}
         raise ValueError("Solver nie zwrócił planu spełniającego ograniczenia")
     choices = []
     for candidates in choicevars:
@@ -208,12 +298,14 @@ def solve(data):
                 peaks[plan_lines[p]] = max(peaks[plan_lines[p]], load)
     line_boardings = [n + sum(x[c] for c in cols) for n, cols in zip(fixed_boarding, boarding_vars)]
     gap = getattr(result, "mip_gap", None)
-    response = {"ok": True, "choices": choices, "optimal": result.status == 0,
+    response = {"ok": True, "choices": choices, "optimal": result.status == 0 and fallback is None,
             "gap": float(gap) if gap is not None and math.isfinite(gap) else None,
             "cost": float(np.dot(np.asarray(obj), x)), "groups": len(groups),
             "flexibleGroups": flexible, "boardings": boarding,
             "variables": len(obj), "constraints": len(lo), "nonzeros": int(matrix.nnz),
             "linePeaks": peaks, "lineBoardings": line_boardings}
+    if fallback is not None:
+        response["fallback"] = fallback
     if data.get("returnAllocations") is True:
         response["allocations"] = [[i, [float(x[c]) for c in cols]] for i, cols, _ in group_columns]
     return response
