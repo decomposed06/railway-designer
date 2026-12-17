@@ -7,6 +7,7 @@ import pathlib
 import re
 import subprocess
 import tempfile
+import unicodedata
 from datetime import datetime, timezone
 from collections import Counter
 import osmium
@@ -28,7 +29,10 @@ def categories(t, road=False):
     if "shop" in t or t.get("building") == "mall": c.append("shop")
     if "office" in t or "industrial" in t or t.get("landuse") in ("industrial","commercial","retail"): c.append("workplace")
     if "public_transport" in t or t.get("highway") == "bus_stop": c.append("transit")
-    if t.get("office") == "government" or t.get("amenity") in ("townhall","public_building","courthouse"): c.append("office")
+    # Retain named institutions even if OSM has not yet tagged them as office=government.
+    name = "".join(ch for ch in unicodedata.normalize("NFD", t.get("name", "").lower()) if not unicodedata.combining(ch)).replace("ł", "l")
+    public_name = re.search(r"urz(ad|edu) (wojewodzki|powiatowy|miejski|miasta|gminy|dzielnicy|skarbow|pracy|stanu cywilnego)|starostwo|\b(zus|krus|nfz|pup|bom|usc)\b|zaklad ubezpieczen spolecznych|kasa rolniczego ubezpieczenia spolecznego|narodowy fundusz zdrowia|prokuratur|\bsad (rejonowy|okregowy|apelacyjny|administracyjny|wojewodzki|najwyzszy|w\b)|wydzial komunikacji|rejestracja pojazdow|prawa jazdy|biuro obslugi (mieszkancow|mieszkanca|interesantow)|centrum obslugi mieszkanc|wydzial spraw obywatelskich|spraw cudzoziemcow|wydzial paszportow|punkt paszportow|biuro paszportow|izba administracji skarbowej", name)
+    if t.get("office") in ("government","administrative","tax") or t.get("government") not in (None,"","no") or t.get("amenity") in ("townhall","public_building","courthouse") or (public_name and not any(k in t for k in ('highway','public_transport','railway','place','shop')) and t.get('amenity') not in ('bus_station','parking','clinic','doctors','hospital','restaurant','cafe')): c.append("office")
     if t.get("tourism") in ("attraction","museum","gallery","alpine_hut") or re.search(r"zamek\s+książ|andrzejówka|stara\s+kopalnia|muzeum\s+porcelany", t.get("name",""), re.IGNORECASE): c.append("tourism")
     return c
 
