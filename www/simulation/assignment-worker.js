@@ -1,3 +1,4 @@
+importScripts('/simulation/walking-graph.js?v=1');
 const key=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)].join(',');function dist(a,b){return Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70)}
 // Do not materialize the full stop x demand-cell matrix in each worker.
 // One coarse stop index and a bounded LRU supply candidates on demand.
@@ -19,44 +20,38 @@ function spatialAccessIndex(plans,access){
 // Use one graph and one precomputation worker; packed results are reused by every assignment iteration.
 function elevationSampler(grid){
  if(!grid)return ()=>null;
- const raw=grid.values||new Float32Array(Uint8Array.from(atob(grid.data),c=>c.charCodeAt(0)).buffer);
+ let raw=grid.values;if(!raw){const binary=atob(grid.data),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);raw=new Float32Array(bytes.buffer)}
  return p=>{const x=(p[1]-grid.west)/grid.dx-.5,y=(grid.north-p[0])/grid.dy-.5,i=Math.floor(x),j=Math.floor(y);if(i<0||j<0||i+1>=grid.width||j+1>=grid.height)return null;
  const a=raw[j*grid.width+i],b=raw[j*grid.width+i+1],c=raw[(j+1)*grid.width+i],d=raw[(j+1)*grid.width+i+1];if([a,b,c,d].some(z=>!Number.isFinite(z)||z===grid.nodata))return null;
  const fx=x-i,fy=y-j;return (a*(1-fx)+b*fx)*(1-fy)+(c*(1-fx)+d*fx)*fy};
 }
 function effectiveWalkDistance(d,a,b){return Number.isFinite(a)&&Number.isFinite(b)?d+Math.abs(a-b)*.006:d}
-function pedestrianAccessIndex(plans,access,features){
- const elevation=elevationSampler(access.elevation);
- const nodes=[],ids=new Map(),bins=new Map(),atStop=new Map(),points=new Map(access.points),curve=access.curve,max=curve.at(-1)[0]/1000;
- const xy=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)];
- const node=(p,k)=>{if(ids.has(k))return ids.get(k);const i=nodes.length;ids.set(k,i);nodes.push({p,z:elevation(p),adj:[]});const b=key(p);if(!bins.has(b))bins.set(b,[]);bins.get(b).push(i);return i};
- for(const f of features){const t=f.properties?.tags||{},g=f.geometry;if(!g||!t.highway||['motorway','motorway_link','construction','proposed','raceway'].includes(t.highway)||['no','private'].includes(t.foot)||(!['yes','designated','permissive'].includes(t.foot)&&(['no','private'].includes(t.access)||['trunk','trunk_link'].includes(t.highway))))continue;
-  for(const line of g.type==='LineString'?[g.coordinates]:g.type==='MultiLineString'?g.coordinates:[])for(let j=1;j<line.length;j++){const a=[line[j-1][1],line[j-1][0]],b=[line[j][1],line[j][0]],n=Math.max(1,Math.ceil(dist(a,b)/.05));let u=node(a,'v:'+a.join(','));for(let k=1;k<=n;k++){const p=k===n?b:[a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n],v=node(p,k===n?'v:'+b.join(','):'e:'+u+':'+p.join(',')),w=effectiveWalkDistance(dist(nodes[u].p,p),nodes[u].z,nodes[v].z);if(u!==v){nodes[u].adj.push([v,w]);nodes[v].adj.push([u,w])}u=v}}
- }
- function snap(p,limit){const [x,y]=xy(p),range=Math.ceil(limit*10)+1;let best=-1,d=limit;for(let i=-range;i<=range;i++)for(let j=-range;j<=range;j++)for(const u of bins.get((x+i)+','+(y+j))||[]){const z=dist(p,nodes[u].p);if(z<=d){best=u;d=z}}return best<0?null:[best,d]}
+async function pedestrianAccessIndex(plans,access,features,tick){
+ const elevation=elevationSampler(access.elevation),graph=await walkingGraphModel.build(features,elevation,{tick}),atStop=new Map(),points=new Map(access.points),curve=access.curve,max=curve.at(-1)[0]/1000;
+ const snap=graph.snap;
  function factor(d){const m=d*1000;if(m>=curve.at(-1)[0])return 0;for(let i=1;i<curve.length;i++){const [x,y]=curve[i],[a,b]=curve[i-1];if(m<=x)return (b+(y-b)*(m-a)/(x-a))/100}return 0}
  let order=0;for(const p of plans)for(const i of p.stops){const pos=p.l.path[i],s=snap(pos,.075);if(s){const [u,d]=s;if(!atStop.has(u))atStop.set(u,[]);atStop.get(u).push({p,i,d,order})}order++}
- const ds=new Float64Array(nodes.length),marks=new Uint32Array(nodes.length);let stamp=0,queries=0;
+ const ds=new Float64Array(graph.size),marks=new Uint32Array(graph.size);let stamp=0,queries=0;
  function get(k){queries++;const p=points.get(k),start=p&&snap(p,.15);if(!start)return [];const out=[],heap=[];stamp++;const [u0,d0]=start;if(d0>=max)return out;
   function push(v){let i=heap.length;heap.push(v);while(i){const j=(i-1)>>1;if(heap[j][0]<=v[0])break;heap[i]=heap[j];i=j}heap[i]=v}
   function pop(){const t=heap[0],v=heap.pop();if(heap.length){let i=0;while(i*2+1<heap.length){let j=i*2+1;if(j+1<heap.length&&heap[j+1][0]<heap[j][0])j++;if(heap[j][0]>=v[0])break;heap[i]=heap[j];i=j}heap[i]=v}return t}
   marks[u0]=stamp;ds[u0]=d0;push([d0,u0]);
-  while(heap.length){const [d,u]=pop();if(marks[u]!==stamp||ds[u]!==d)continue;for(const st of atStop.get(u)||[]){const walk=d+st.d,f=factor(walk);if(f>0)out.push({p:st.p,i:st.i,d:walk,factor:f,order:st.order})}for(const [v,w] of nodes[u].adj){const z=d+w;if(z<max&&(marks[v]!==stamp||z<ds[v])){marks[v]=stamp;ds[v]=z;push([z,v])}}}
+  while(heap.length){const [d,u]=pop();if(marks[u]!==stamp||ds[u]!==d)continue;for(const st of atStop.get(u)||[]){const walk=d+st.d,f=factor(walk);if(f>0)out.push({p:st.p,i:st.i,d:walk,factor:f,order:st.order})}for(let e=graph.head(u);e>=0;e=graph.next(e)){const v=graph.to(e),z=d+graph.weight(e);if(z<max&&(marks[v]!==stamp||z<ds[v])){marks[v]=stamp;ds[v]=z;push([z,v])}}}
   out.sort((a,b)=>a.order-b.order);return out;
  }
- return {get,stats:()=>({accessQueries:queries})};
+ return {get,stats:()=>({accessQueries:queries,walkGraphNodes:graph.size,walkGraphEdges:graph.edgeCount,walkGraphSlabBytes:graph.bytes})};
 }
 // Pack once on a dedicated worker. Fixed-size slabs avoid a temporary giant JS array.
 const ACCESS_SLAB=32768;
 function accessBuffer(bytes){return typeof SharedArrayBuffer==='function'?new SharedArrayBuffer(bytes):new ArrayBuffer(bytes)}
 async function packAccess(plans,access,tick,walkingFeatures){
- const index=walkingFeatures?pedestrianAccessIndex(plans,access,walkingFeatures):spatialAccessIndex(plans,access),keys=access.points.map(([k])=>k),offsets=new Uint32Array(accessBuffer((keys.length+1)*4)),slabs=[],ids=new Map(plans.map((p,i)=>[p,i]));
+ const index=walkingFeatures?await pedestrianAccessIndex(plans,access,walkingFeatures,tick):spatialAccessIndex(plans,access),keys=access.points.map(([k])=>k),offsets=new Uint32Array(accessBuffer((keys.length+1)*4)),slabs=[],ids=new Map(plans.map((p,i)=>[p,i]));
  const stops=[],stopIds=plans.map(()=>new Map());for(const [p,plan] of plans.entries())for(const i of plan.stops){stopIds[p].set(i,stops.length);stops.push([p,i])}
  let records=0;for(let i=0;i<keys.length;i++){for(const c of index.get(keys[i])){if(records===0xffffffff)throw Error('Zbyt wiele dojść do przystanków');const local=records%ACCESS_SLAB;
   if(!local){if(offsets.byteLength+(slabs.length+1)*ACCESS_SLAB*20>(access.maxBytes||128*1048576))return null;slabs.push({stop:new Uint32Array(accessBuffer(ACCESS_SLAB*4)),distance:new Float64Array(accessBuffer(ACCESS_SLAB*8)),factor:new Float64Array(accessBuffer(ACCESS_SLAB*8))})}
   const slab=slabs.at(-1);slab.stop[local]=stopIds[ids.get(c.p)].get(c.i);slab.distance[local]=c.d;slab.factor[local]=c.factor;records++}offsets[i+1]=records;
   if((i+1)%250===0||i+1===keys.length)await tick('Dostępność komórek podróży',i+1,keys.length)}
- return {keys,offsets,slabs,stops,records,bytes:offsets.byteLength+slabs.length*ACCESS_SLAB*20};
+ return {keys,offsets,slabs,stops,records,bytes:offsets.byteLength+slabs.length*ACCESS_SLAB*20,graphStats:index.stats?.()||{}};
 }
 function packedAccessIndex(plans,access){
  const ids=new Map(access.keys.map((k,i)=>[k,i])),cache=new Map();let records=0,peak=0,queries=0,hits=0;
