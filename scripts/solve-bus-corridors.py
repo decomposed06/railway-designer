@@ -16,13 +16,13 @@ MAX_ALTERNATIVES = 500_000
 MAX_NNZ = 7_000_000
 
 
-def solve(data):
+def _solve(data, pairs=(), period_mode=False):
     import numpy as np
     from scipy.optimize import Bounds, LinearConstraint, milp
     from scipy.sparse import coo_matrix
 
     plans, groups, options = (data[k] for k in ("plans", "groups", "options"))
-    if not (1 <= len(options) <= 500 and 1 <= len(plans) <= 1500 and len(groups) <= MAX_GROUPS):
+    if not (1 <= len(options) <= (1000 if period_mode else 500) and 1 <= len(plans) <= (3000 if period_mode else 1500) and len(groups) <= MAX_GROUPS):
         raise ValueError("Przekroczony limit wielkości modelu")
     # Variables are nonnegative. Binary service choices and one continuous
     # capacity variable per line, followed by one continuous flow per alternative.
@@ -61,25 +61,42 @@ def solve(data):
         return float(v)
 
     capvars, choicevars = [], []
+    choice_types = []
     for line in options:
         if not 1 <= len(line) <= 100:
             raise ValueError("Nieprawidłowe warianty taboru")
-        candidates = [(positive(o["capacity"], 100000), positive(o["cost"], 1e8), i)
+        types = [o.get("type") for o in line] if period_mode else [None] * len(line)
+        if period_mode and any(t not in ("mini", "solo", "articulated") for t in types):
+            raise ValueError("Nieprawidłowy typ taboru")
+        def value(v, bound):
+            if period_mode and type(v) in (int, float) and v == 0:
+                return 0.
+            return positive(v, bound)
+        candidates = [(value(o["capacity"], 100000), value(o["cost"], 1e9), i)
                       for i, o in enumerate(line)]
-        # Eliminate a service only if another provides at least its capacity
-        # and costs no more. Preserve the original index for the response.
         retained = []
-        best_cost = math.inf
+        # With one vehicle type for the whole line, only prune within a type.
+        best_cost = {}
         for cap, cost, i in sorted(candidates, key=lambda x: (-x[0], x[1], x[2])):
-            if cost < best_cost:
+            t = types[i]
+            if cost < best_cost.get(t, math.inf):
                 retained.append((cap, cost, i))
-                best_cost = cost
+                best_cost[t] = cost
         cv = variable(ub=max(c[0] for c in candidates))
         capvars.append(cv)
         x = [(i, variable(cost, 1., True), cap) for cap, cost, i in retained]
         choicevars.append(x)
+        choice_types.append(types)
         row(((col, 1.) for _, col, _ in x), 1., 1.)
         row([(cv, 1.)] + [(col, -cap) for _, col, cap in x], 0., 0.)
+
+    for a, b, ordered in pairs:
+        for t in ("mini", "solo", "articulated"):
+            row([(col, 1.) for i, col, _ in choicevars[a] if choice_types[a][i] == t] +
+                [(col, -1.) for i, col, _ in choicevars[b] if choice_types[b][i] == t], 0., 0.)
+        if ordered:
+            row([(capvars[a], 1.), (capvars[b], -1.)], ub=0.)
+    service_rows = len(lo)
 
     plan_lines, lengths, circular, oneway = [], [], [], []
     for p in plans:
@@ -205,7 +222,7 @@ def solve(data):
         # the sum of *additional* hourly line capacities above those maxima.
         # This keeps every passenger group, including exclusive legs.
         cols = np.flatnonzero(np.asarray(integer) == 0)
-        reduced = matrix[2 * len(options):, :][:, cols].tocsc()
+        reduced = matrix[service_rows:, :][:, cols].tocsc()
         cap_positions = np.searchsorted(cols, np.asarray(capvars))
         shift = np.zeros(len(cols))
         shift[cap_positions] = np.asarray(upper)[capvars]
@@ -214,7 +231,7 @@ def solve(data):
         objective = np.zeros(len(cols))
         objective[cap_positions] = 1.
         offset = reduced @ shift
-        diag_lb, diag_ub = lb[2 * len(options):] - offset, ub[2 * len(options):] - offset
+        diag_lb, diag_ub = lb[service_rows:] - offset, ub[service_rows:] - offset
         relaxed = milp(objective, bounds=Bounds(np.zeros(len(cols)), diag_upper),
                        constraints=LinearConstraint(reduced, diag_lb, diag_ub),
                        options={"time_limit": 12.})
@@ -241,12 +258,20 @@ def solve(data):
         # Pick the cheapest service for each line that can carry those peaks.
         # The result is checked against every original constraint below and is
         # explicitly labelled a fallback, not an optimal MILP solution.
-        for i, candidates in enumerate(choicevars):
-            feasible = [(obj[col], choice, col, cap) for choice, col, cap in candidates
-                        if cap + 1e-5 >= peaks[i]]
-            if not feasible:
+        feasible = [[(obj[col], choice, col, cap) for choice, col, cap in candidates
+                     if cap + 1e-5 >= peaks[i]] for i, candidates in enumerate(choicevars)]
+        if any(not f for f in feasible):
+            return None, {"kind": "unavailable", "status": int(relaxed.status)}
+        chosen = {}
+        for a, b, ordered in pairs:
+            combinations = [(x[0] + y[0], x, y) for x in feasible[a] for y in feasible[b]
+                            if choice_types[a][x[1]] == choice_types[b][y[1]] and
+                            (not ordered or x[3] <= y[3] + 1e-6)]
+            if not combinations:
                 return None, {"kind": "unavailable", "status": int(relaxed.status)}
-            _, _, col, cap = min(feasible)
+            _, chosen[a], chosen[b] = min(combinations)
+        for i, candidates in enumerate(feasible):
+            _, _, col, cap = chosen.get(i, min(candidates))
             z[col] = 1.
             z[capvars[i]] = cap
         return z, diagnostic
@@ -309,6 +334,68 @@ def solve(data):
     if data.get("returnAllocations") is True:
         response["allocations"] = [[i, [float(x[c]) for c in cols]] for i, cols, _ in group_columns]
     return response
+
+
+def solve(data):
+    """Expand only the two service periods, but keep the original OD groups.
+    Every alternative remains bound to its true boarding hour and same stops.
+    """
+    if "periods" not in data:
+        return _solve(data)
+    plans, groups, options, periods = (data[k] for k in ("plans", "groups", "options", "periods"))
+    if not (1 <= len(options) <= 500 and 1 <= len(plans) <= 1500 and len(groups) <= MAX_GROUPS
+            and len(periods) == len(options)):
+        raise ValueError("Przekroczony limit wielkości modelu okresowego")
+    expanded_options, source, pairs = [], [], []
+    for line, (choices, mask) in enumerate(zip(options, periods)):
+        if not isinstance(mask, list) or len(mask) != 24 or any(type(h) is not int or h not in (-1, 0, 1) for h in mask):
+            raise ValueError("Nieprawidłowe godziny okresów")
+        if not 1 <= len(choices) <= 100:
+            raise ValueError("Nieprawidłowe warianty okresowe")
+        for period in (0, 1):
+            hours = mask.count(period)
+            accepted = [(i, o) for i, o in enumerate(choices) if hours or o["interval"] == 0]
+            if not accepted:
+                raise ValueError("Brak wariantu bez kursów")
+            expanded_options.append([{**o, "cost": o["cost"] * hours} for _, o in accepted])
+            source.append([i for i, _ in accepted])
+        pairs.append((2 * line, 2 * line + 1, 0 in mask and 1 in mask))
+    expanded_plans = []
+    for p in plans:
+        line = p["line"]
+        if type(line) is not int or not 0 <= line < len(options):
+            raise ValueError("Nieprawidłowa linia")
+        expanded_plans.extend([{**p, "line": 2 * line + band} for band in (0, 1)])
+    expanded_groups = []
+    for h, n, alts in groups:
+        if type(h) is not int or not 0 <= h < 24:
+            raise ValueError("Nieprawidłowa godzina")
+        mapped = []
+        for p, i, j in alts:
+            if type(p) is not int or not 0 <= p < len(plans):
+                raise ValueError("Nieprawidłowa relacja")
+            band = periods[plans[p]["line"]][h]
+            if band < 0:
+                raise ValueError("Popyt poza aktywnymi godzinami linii")
+            mapped.append([2 * p + band, i, j])
+        expanded_groups.append([h, n, mapped])
+    solved = _solve({**data, "plans": expanded_plans, "groups": expanded_groups, "options": expanded_options},
+                    pairs=pairs, period_mode=True)
+    for diagnostic in (solved.get("diagnostic"), (solved.get("fallback") or {}).get("diagnostic")):
+        if not diagnostic:
+            continue
+        for b in diagnostic.get("bottlenecks", []):
+            b["line"] //= 2
+            b["plan"] //= 2
+    if not solved["ok"]:
+        return solved
+    chosen = solved.pop("choices")
+    solved["periodChoices"] = [[source[2 * i + band][chosen[2 * i + band]] for band in (0, 1)]
+                               for i in range(len(options))]
+    solved["periodPeaks"] = [solved["linePeaks"][2 * i:2 * i + 2] for i in range(len(options))]
+    solved["linePeaks"] = [max(p) for p in solved["periodPeaks"]]
+    solved["lineBoardings"] = [sum(solved["lineBoardings"][2 * i:2 * i + 2]) for i in range(len(options))]
+    return solved
 
 
 if __name__ == "__main__":

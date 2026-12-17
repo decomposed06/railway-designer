@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm');
 const context=vm.createContext({console});
+vm.runInContext(fs.readFileSync('www/simulation/service-periods.js','utf8'),context);
 vm.runInContext(fs.readFileSync('www/simulation/report-decisions.js','utf8')+'\nglobalThis.model=reportDecisionModel',context);
 const M=context.model, fleet={mini:{capacity:30,cost:.65},solo:{capacity:80,cost:1},articulated:{capacity:120,cost:1.35}};
 const p=[[50,16],[50.01,16],[50.02,16],[50.03,16]],stops=p.map((p,i)=>({i,p,name:'Przystanek '+i,counts:[1,1]}));

@@ -111,6 +111,67 @@ class CorridorTest(unittest.TestCase):
         self.assertAlmostEqual(sum(r["lineBoardings"]), 120.)
         self.assertAlmostEqual(sum(r["allocations"][0][1]), 100.)
 
+class PeriodTest(unittest.TestCase):
+    def setUp(self):
+        opts = [{"type": "solo", "interval": 0, "capacity": 0, "cost": 0},
+                {"type": "solo", "interval": 30, "capacity": 120, "cost": 2},
+                {"type": "solo", "interval": 15, "capacity": 240, "cost": 4}]
+        mask = [-1] * 24
+        for h in (9,10,11,12): mask[h] = 0
+        for h in (5,13,21): mask[h] = 1
+        self.d = {"options": [opts], "plans": [{"line": 0, "length": 3, "oneWay": False, "circular": False}],
+                  "periods": [mask], "returnAllocations": True,
+                  "groups": [[9,100,[[0,0,2]]], [5,205,[[0,0,2]]], [13,205,[[0,2,0]]], [21,205,[[0,0,2]]]]}
+    def test_base_peak_cost_and_peaks(self):
+        r=solver.solve(self.d)
+        self.assertTrue(r["ok"],r)
+        self.assertEqual(r["periodChoices"],[[1,2]])
+        self.assertEqual(r["periodPeaks"],[[100,205]])
+        self.assertEqual(r["cost"],4*2+3*4)
+        self.assertEqual(r["lineBoardings"],[715])
+    def test_same_vehicle_type_and_shared_allocation(self):
+        self.d["options"][0].extend([{"type":"mini","interval":0,"capacity":0,"cost":0},
+                                     {"type":"mini","interval":30,"capacity":45,"cost":.1},
+                                     {"type":"mini","interval":15,"capacity":90,"cost":.2}])
+        self.d["options"].append(self.d["options"][0].copy())
+        self.d["periods"].append(self.d["periods"][0].copy())
+        self.d["plans"].append({"line":1,"length":3,"oneWay":False,"circular":False})
+        self.d["groups"].append([5,80,[[0,0,2],[1,0,2]]])
+        r=solver.solve(self.d);self.assertTrue(r["ok"],r)
+        for opts, chosen in zip(self.d["options"],r["periodChoices"]):
+            self.assertEqual(opts[chosen[0]]["type"],opts[chosen[1]]["type"])
+            self.assertLessEqual(opts[chosen[0]]["capacity"],opts[chosen[1]]["capacity"])
+        self.assertEqual(r["periodChoices"][0][0],1)
+        self.assertAlmostEqual(sum(r["allocations"][0][1]),80)
+        self.assertAlmostEqual(sum(r["lineBoardings"]),795)
+    def test_zero_service_without_demand(self):
+        self.d["groups"] = []
+        r=solver.solve(self.d)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["periodChoices"],[[0,0]])
+        self.assertEqual(r["cost"],0)
+    def test_infeasible_and_original_mapping(self):
+        self.d["groups"] = [[13,250,[[0,0,2]]]]
+        r=solver.solve(self.d)
+        self.assertFalse(r["ok"])
+        b=r["diagnostic"]["bottlenecks"][0]
+        self.assertEqual((b["line"],b["plan"],b["hour"]),(0,0,13))
+    def test_fallback_with_type_coupling(self):
+        from unittest.mock import patch
+        import scipy.optimize
+        original=scipy.optimize.milp
+        calls=0
+        def fake_first(*a,**kw):
+            nonlocal calls
+            calls+=1
+            if calls==1:return scipy.optimize.OptimizeResult(x=None,status=1,message="timeout")
+            return original(*a,**kw)
+        with patch.object(scipy.optimize,"milp",side_effect=fake_first):
+            r=solver.solve(self.d)
+        self.assertTrue(r["ok"],r)
+        self.assertIn("fallback",r)
+        self.assertEqual(r["periodChoices"],[[1,2]])
+
 
 if __name__ == "__main__":
     unittest.main()

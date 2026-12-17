@@ -50,12 +50,12 @@ const reportDecisionModel=(()=>{
  function corridors(edges){
   const items=[];
   for(const e of edges.values()){
-   if(e.members.size<2||e.incomplete||e.repeat||!(e.capacity>0))continue;
-   let peak=0,hour=0;for(let h=0;h<24;h++)if(e.loads[h]>peak){peak=e.loads[h];hour=h}
-   const util=peak/e.capacity,kind=peak>e.capacity+EPS?'over':util>=.9?'tight':util<=.35?'spare':null;
+   if(e.members.size<2||e.incomplete||e.repeat)continue;
+   let peak=0,hour=0,util=-1,cap=0;for(let h=0;h<24;h++){const c=e.capacityHours[h],n=e.loads[h];if(!c&&n<=EPS)continue;const u=c?n/c:Infinity;if(u>util){util=u;peak=n;hour=h;cap=c}}if(util<0)continue;
+   const kind=peak>cap+EPS?'over':util>=.9?'tight':util<=.35?'spare':null;
    if(!kind)continue;
    const names=[...e.members].sort((a,b)=>String(a).localeCompare(String(b),'pl',{numeric:true}));
-   items.push({...e,peak,hour,util,kind,names,group:kind+'|'+JSON.stringify(names)});
+   items.push({...e,capacity:cap,peak,hour,util,kind,names,group:kind+'|'+JSON.stringify(names)});
   }
   const ins=new Map(),outs=new Map(),seen=new Set(),rows=[];
   for(const e of items){const a=e.group+'|'+e.ak,b=e.group+'|'+e.bk;if(!outs.has(a))outs.set(a,[]);outs.get(a).push(e);if(!ins.has(b))ins.set(b,[]);ins.get(b).push(e)}
@@ -70,27 +70,30 @@ const reportDecisionModel=(()=>{
   const stopLines=new Map(),edges=new Map(),decisions=[],tails=[],weak=new Map(removal.map(r=>[String(r.name),r]));
   for(const l of lines)for(const d of l.directions)for(const s of d.stops){const k=pointKey(s.p);if(!stopLines.has(k))stopLines.set(k,new Set());stopLines.get(k).add(l.name)}
   for(const l of lines){
-   const current=option(l,l.type,l.interval,fleet,occupancy),profiles=l.directions.map(profile),complete=profiles.length>0&&profiles.every(p=>p.values)&&!l.missingDirection;
-   let peak=0,hot=null;
+   const dynamic=servicePeriodModel.valid(l.servicePlan),current=option(l,l.type,l.interval,fleet,occupancy),profiles=l.directions.map(profile),complete=profiles.length>0&&profiles.every(p=>p.values)&&!l.missingDirection;
+   const capacities=Array.from({length:24},(_,h)=>servicePeriodModel.capacity(l,h,(fleet[l.type]?.capacity||0)*occupancy/100));
+   if(dynamic&&current){current.frequency=servicePeriodModel.label(l);current.buses=servicePeriodModel.fleet(l,l.cycleKm/25*60+10);current.cost=servicePeriodModel.cost(l,l.cycleKm,fleet[l.type]);}
+   let peak=0,hot=null;const hourly=Array(24).fill(0),hots=Array(24).fill(null);
    for(const p of profiles){const {d,count,values,maxima}=p;
     for(let i=0;i<count;i++){
      const a=d.path[i],b=d.path[i+1],ak=pointKey(a),bk=pointKey(b);if(ak===bk)continue;const key=ak+'>'+bk;
-     let e=edges.get(key);if(!e){e={a,b,ak,bk,km:km(a,b),loads:new Float64Array(24),capacity:0,members:new Set(),incomplete:false,repeat:false};edges.set(key,e)}
-     if(e.members.has(l.name))e.repeat=true;else{e.members.add(l.name);e.capacity+=current?.capacity||0}
+     let e=edges.get(key);if(!e){e={a,b,ak,bk,km:km(a,b),loads:new Float64Array(24),capacity:0,capacityHours:new Float64Array(24),members:new Set(),incomplete:false,repeat:false};edges.set(key,e)}
+     if(e.members.has(l.name))e.repeat=true;else{e.members.add(l.name);e.capacity+=current?.capacity||0;for(let h=0;h<24;h++)e.capacityHours[h]+=capacities[h]}
      if(!complete||!current)e.incomplete=true;
-     if(values){for(let h=0;h<24;h++)e.loads[h]+=values[i*24+h];if(maxima[i]>peak){peak=maxima[i];let hour=0;for(let h=1;h<24;h++)if(values[i*24+h]>values[i*24+hour])hour=h;const sa=[...d.stops].reverse().find(s=>s.i<=i)||d.stops[0],sb=d.stops.find(s=>s.i>i)||d.stops.at(-1);hot={a:sa,b:sb,path:d.path.slice(sa.i,sb.i+1),hour}}}
+     if(values){for(let h=0;h<24;h++){const n=values[i*24+h];e.loads[h]+=n;if(dynamic&&n>hourly[h]){hourly[h]=n;const sa=[...d.stops].reverse().find(s=>s.i<=i)||d.stops[0],sb=d.stops.find(s=>s.i>i)||d.stops.at(-1);hots[h]={a:sa,b:sb,path:d.path.slice(sa.i,sb.i+1),hour:h}}}if(maxima[i]>peak){peak=maxima[i];let hour=0;for(let h=1;h<24;h++)if(values[i*24+h]>values[i*24+hour])hour=h;const sa=[...d.stops].reverse().find(s=>s.i<=i)||d.stops[0],sb=d.stops.find(s=>s.i>i)||d.stops.at(-1);hot={a:sa,b:sb,path:d.path.slice(sa.i,sb.i+1),hour}}}
     }
-    if(complete&&current){addTail(tails,l,p,current.capacity,stopLines,true);addTail(tails,l,p,current.capacity,stopLines,false)}
+    if(complete&&current){const c=dynamic?Math.min(...capacities.filter(x=>x>0)):current.capacity;if(Number.isFinite(c)){addTail(tails,l,p,c,stopLines,true);addTail(tails,l,p,c,stopLines,false)}}
    }
+   if(dynamic&&current){let worst=-1;for(let h=0;h<24;h++){const c=capacities[h],n=hourly[h];if(!c&&n<=EPS)continue;const u=c?n/c:Infinity;if(u>worst){worst=u;peak=n;hot=hots[h];current.capacity=c}}if(worst<0){peak=0;current.capacity=0}}
    const w=weak.get(String(l.name)),usable=complete&&current&&l.boarding!=null&&(peak>EPS||l.boarding===0),uniqueStop=l.directions.some(d=>d.stops.some(s=>(stopLines.get(pointKey(s.p))?.size||0)<2));
-   const best=usable?bestOption(l,peak,fleet,occupancy):null,util=usable?ratio(peak,current.capacity):null;
-   let action='keep',reason='Brak tańszego wariantu przy zachowaniu modelowanego szczytu.';
+   const best=usable&&!dynamic?bestOption(l,peak,fleet,occupancy):null,util=usable?ratio(peak,current.capacity):null;
+   let action='keep',reason=dynamic?'Plan max/min mieści przypisane potoki godzinowe.':'Brak tańszego wariantu przy zachowaniu modelowanego szczytu.';
    if(!usable){action='missing';reason='Brak pełnego lub spójnego wyniku kierunkowego – najpierw przelicz sieć.'}
-   else if(peak>current.capacity+EPS){action='add';reason=best?'Brak '+(peak-current.capacity).toFixed(1)+' os./h/kier. Zwiększenie pojemności dla obecnego potoku.':'Brak dopuszczalnego wariantu taboru/taktu dla tego szczytu.'}
+   else if(peak>current.capacity+EPS){action='add';reason=dynamic?'Za mało pojemności w konkretnej godzinie – przelicz model max/min.':best?'Brak '+(peak-current.capacity).toFixed(1)+' os./h/kier. Zwiększenie pojemności dla obecnego potoku.':'Brak dopuszczalnego wariantu taboru/taktu dla tego szczytu.'}
    else if(w?.status==='Chronić dostępność'||w?.candidate&&uniqueStop){action='protect';reason='Słaba linia, ale posiada przystanki lub mieszkańców bez pobliskiej alternatywy.'}
    else if(w?.candidate){action='review';reason='Mały potok i pobliskie alternatywy. Zweryfikuj relacje OD przed usunięciem.'}
    else if(best&&best.cost<current.cost-1e-4){action='reduce';reason='Tańszy wariant mieści przypisany szczyt; sprawdź czas oczekiwania i przesiadki.'}
-   else if(l.interval>=120&&l.boarding>0){action='schedule';reason='Rzadkie kursy: dopasuj konkretne godziny do zapotrzebowania zamiast ograniczać dalej.'}
+   else if(!dynamic&&l.interval>=120&&l.boarding>0){action='schedule';reason='Rzadkie kursy: dopasuj konkretne godziny do zapotrzebowania zamiast ograniczać dalej.'}
    else if(util>=.95){action='watch';reason='Szczyt blisko docelowego limitu; rozważ wzmocnienie tylko przy wzroście popytu.'}
    decisions.push({name:l.name,action,reason,boarding:l.boarding,peak:usable?peak:null,util,current,best,delta:best&&current?best.buses-current.buses:null,saving:best&&current?current.cost-best.cost:null,hot,weak:w||null});
   }

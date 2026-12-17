@@ -285,7 +285,7 @@
    if(i%2===0)side.push('<rect x="'+(sx-10)+'" y="'+y+'" width="'+(sideW+20)+'" height="'+h+'" fill="#f3f5f2"/>');
    side.push('<rect x="'+sx+'" y="'+(y+8)+'" width="70" height="27" rx="4" fill="'+color+'"/>'+text(sx+35,y+28,l.name,19,'fill="white" text-anchor="middle" font-weight="700"'));
    side.push(linesText(sx+84,y+24,rows,17,'fill="#34434a"',21));
-   side.push(text(sx+490,y+25,Number.isFinite(+l.interval)&&+l.interval>0?String(l.interval)+' min':'—',18,'font-weight="600"'));
+   side.push(text(sx+490,y+25,l.frequency||(Number.isFinite(+l.interval)&&+l.interval>0?String(l.interval)+' min':'—'),18,'font-weight="600"'));
    side.push(text(sx+605,y+24,l.buses==null?'—':l.buses+' × '+(l.vehicle||''),16,'fill="#56646b"'));y+=h;
   }
   y+=35;side.push(text(sx,y,'Legenda',24,'font-weight="700"'));y+=37;

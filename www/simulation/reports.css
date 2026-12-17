@@ -29,3 +29,5 @@
 .rpt-decision-jumps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:12px 0}
 .rpt-decision-jumps .rpt-decision-card small{font-size:11px;font-weight:400;color:#546a7b}
 @media(max-width:650px){.rpt-decision-jumps{grid-template-columns:1fr}}
+
+.rpt-hour-chart{grid-template-columns:repeat(24,minmax(31px,1fr))}.rpt-hour small{display:block;font-weight:600;white-space:nowrap;margin-top:3px}.rpt-hour-bars span{flex:1;max-width:40%}

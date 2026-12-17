@@ -20,6 +20,7 @@ class El {
 }
 const document={body:new El('body'),createElement:t=>new El(t),createTextNode:t=>{const e=new El('#text');e.textContent=t;return e}};
 const context=vm.createContext({document,Node:El,Event:class {constructor(type){this.type=type}},console,Intl,Date,Map,Set});
+vm.runInContext(fs.readFileSync('www/simulation/service-periods.js','utf8'),context);
 vm.runInContext(fs.readFileSync('www/simulation/report-decisions.js','utf8'),context);
 vm.runInContext(fs.readFileSync('www/simulation/reports.js','utf8')+'\nglobalThis.create=createSimulationReports',context);
 const fleetTypes={mini:{label:'Minibus',capacity:30,cost:.65},solo:{label:'Solo',capacity:80,cost:1},articulated:{label:'Przegubowy',capacity:120,cost:1.35}};

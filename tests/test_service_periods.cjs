@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict'),m=require('../www/simulation/service-periods.js');
+const l={interval:30,diag:{hours:Array.from({length:24},(_,h)=>[h===5||h===13||h===21?205:h===9?100:0,0])}};
+const groups=[5,9,13,21].map(h=>[h,100,[[0,0,1]]]);
+const mask=m.masks({groups,plans:[{line:0}]},[l])[0];
+assert.equal(mask[5],1);assert.equal(mask[9],0);assert.equal(mask[21],1);assert.equal(mask[22],-1);
+l.servicePlan={version:1,intervals:[30,15],hours:mask};
+assert.equal(m.label(l),'30/15 min');assert.equal(m.at(l,21),15);assert.equal(m.at(l,22),0);assert.equal(m.fleet(l,60),4);assert.equal(m.vehicleKm(l,10),140);
+assert.equal(m.worst(l,60).overloaded,false);assert.equal(m.worst(l,50).overloaded,true);
+assert.equal(m.hourRanges(m.peakHours(l)),'05–06, 13–14, 21–22');
+assert.equal(m.cost(l,25,{cost:1}), (Math.ceil(70/30)*1.25+2)+3*(Math.ceil(70/15)*1.25+4));
+l.servicePlan.intervals=[0,0];assert.equal(m.fleet(l,60),0);assert.equal(m.label(l),'bez kursów');
+assert.equal(m.label({interval:45}),'45 min');assert.equal(m.vehicleKm({interval:30},10),360);
+console.log('service periods: masks, labels, peak fleet, operating cost, hourly capacity OK');

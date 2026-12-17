@@ -48,3 +48,11 @@ ciągły znajduje rozdział bez niedoborów, dobiera się warianty taboru i spra
 pełną macierz ograniczeń MILP; taki plan awaryjny wymaga potwierdzenia zapisu
 i nie jest oznaczany jako optimum. Model wejściowy z diagnozą można pobrać
 z profilera ostatniej próby.
+
+## Zmienny takt (max/min)
+
+Model „MILP – zmienny takt (max/min)” wykonuje jedno przypisanie bazowe. Dla każdej linii wyznacza godziny szczytowe, gdy bazowy potok kierunkowy osiąga co najmniej 60% jej maksymalnego dodatniego potoku. Każda godzina z choć jedną dopuszczalną relacją może być obsłużona; w pozostałe godziny model nie planuje kursów. Solver wspólnie dobiera dwa takty na linię, jeden typ pojazdu na linię i rozdział całych nóg podróży między liniami. Szczytowa pojemność nie jest mniejsza od podstawowej, a każdy przekrój jest sprawdzony z pojemnością właściwej godziny. Jeżeli w danym okresie wszystkie relacje są obsłużone innymi liniami, dopuszczalna jest rezygnacja z kursów. Godziny okresów są ustalane przed optymalizacją (na bazowym przypisaniu), nie są iteracyjnie poszukiwane.
+
+W zapisie projektu pojawia się `servicePlan` (dwa takty, 24 oznaczenia okresów). Dotychczasowe pole `interval` zawiera najkrótszy dodatni takt dla zgodności ze starszymi projektami; 640 dla całkowicie nieczynnej linii. Długie odstępy to średnia pojemność godzinowa, a nie gwarancja konkretnego odjazdu w każdej godzinie. Raport pokazuje godziny bez kursów, godziny szczytowe, wykres potoku i limitu godzinowego, wozokilometry w dobie oraz szacowane pojazdy według taktów. Flota całej sieci to suma maksymalnych potrzeb linii, bez współdzielenia pojazdów między liniami. Koszt okresowy to suma godzinowych kosztów w aktywnych godzinach, a poprzedni stały takt porównywany jest w godzinach potencjalnej obsługi w tym samym modelu. Nie jest to rozkład ani plan obiegów (nie uwzględnia przejść między okresami). Dotychczasowe modele ze stałym taktem nadal dostępne.
+
+Test: `node tests/test_service_periods.cjs` oraz `python3 -m unittest discover -s tests -p test_bus_solver.py`.
