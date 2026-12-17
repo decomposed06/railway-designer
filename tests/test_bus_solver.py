@@ -29,6 +29,20 @@ class CorridorTest(unittest.TestCase):
         self.assertAlmostEqual(sum(r["lineBoardings"]), 120)
         self.assertEqual(r["flexibleGroups"], 1)
 
+    def test_exact_flexible_allocation_preserves_group_and_capacity(self):
+        self.data["returnAllocations"] = True
+        # Exclusive journey occupies the common segment as well.
+        self.data["groups"][1] = [8, 20, [[0, 0, 2]]]
+        r = solver.solve(self.data)
+        self.assertEqual(r["choices"], [0, 1])
+        self.assertEqual(len(r["allocations"]), 1)
+        group, amounts = r["allocations"][0]
+        self.assertEqual(group, 0)
+        self.assertAlmostEqual(sum(amounts), 100)
+        self.assertAlmostEqual(amounts[1], 100)
+        self.assertAlmostEqual(r["linePeaks"][0], 20)
+        self.assertAlmostEqual(r["linePeaks"][1], 100)
+
     def test_exclusive_leg_cannot_switch_halfway(self):
         self.data["groups"].append([8, 30, [[0, 0, 2]]])
         r = solver.solve(self.data)

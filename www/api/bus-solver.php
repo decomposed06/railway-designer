@@ -32,7 +32,7 @@ do{
  usleep(100000);
 }while(true);
 proc_close($process);
-rewind($out);$result=stream_get_contents($out,1000000);$decoded=json_decode($result,true);
+rewind($out);$result=stream_get_contents($out,24000001);if(strlen($result)>24000000)solverFail(503,'Odpowiedź solvera przekracza 24 MB');$decoded=json_decode($result,true);
 if(!is_array($decoded)||!array_key_exists('ok',$decoded)){rewind($err);error_log('Bus corridor solver: '.stream_get_contents($err,2000));solverFail(503,'Solver zakończył się błędem. Sprawdź log PHP i SciPy.');}
 if(!$decoded['ok'])http_response_code(422);
 echo $result;

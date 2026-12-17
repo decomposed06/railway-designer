@@ -1,0 +1,87 @@
+// Fixed-demand passenger-leg accounting: retain the baseline OD, walk and
+// transfer decisions, then replace only interchangeable full legs with the
+// capacity-constrained allocation returned by MILP. No route search is repeated.
+const fixedDemandModel=(()=>{
+ const STRIDE=9,SLAB=8192,EPS=1e-7;
+ const cell=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)].join(',');
+ function recorder(){
+  const keys=[],ids=new Map(),kinds=[],kindIds=new Map(),slabs=[];
+  let count=0;
+  function add(key,alternative,n,transfer,kind,a,b){
+   let id=ids.get(key);if(id===undefined){id=keys.length;keys.push(key);ids.set(key,id)}
+   let k=kindIds.get(kind);if(k===undefined){k=kinds.length;kinds.push(kind);kindIds.set(kind,k)}
+   const j=count%SLAB;if(!j){if((slabs.length+1)*SLAB*STRIDE*8>128*1048576)throw Error('Za dużo szczegółów wspólnych relacji w workerze');slabs.push(new Float64Array(SLAB*STRIDE))}
+   slabs.at(-1).set([id,alternative,n,transfer?1:0,k,a[0],a[1],b[0],b[1]],j*STRIDE);count++
+  }
+  return {add,finish:()=>({keys,kinds,slabs,count})};
+ }
+ const close=(a,b)=>Math.abs(a-b)<=Math.max(1e-5,Math.max(Math.abs(a),Math.abs(b))*1e-8);
+ function change(plan,meta,i,j,h,n,transfer,kind,a,b){
+  if(!n)return;
+  plan.dailyBoardings+=n;plan.stopCounts??={};
+  (plan.stopCounts[i]??=[0,0])[0]+=n;(plan.stopCounts[j]??=[0,0])[1]+=n;
+  const d=plan.diag;d[transfer?'transfer':'direct']+=n;d.purposes[kind]=(d.purposes[kind]||0)+n;
+  const ak=cell(a),bk=cell(b),dk=[ak,bk,kind].join('|');let v=d.od.get(dk);
+  if(!v||v.n<=0&&n>0){if(n< -EPS)throw Error('Brak bazowej relacji OD podczas rozdziału MILP');v={a,b,kind,i,j,n:0};d.od.set(dk,v)}
+  v.n+=n;
+  if(kind==='work')for(const k of new Set([ak,bk]))d.jobs.set(k,(d.jobs.get(k)||0)+n);
+  const load=plan.loads[h*2+(meta.circular?0:i>j?1:0)];
+  if(meta.circular&&i>j){load[i]+=n;load[meta.length-1]-=n;load[0]+=n;load[j]-=n}
+  else{load[Math.min(i,j)]+=n;load[Math.max(i,j)]-=n}
+ }
+ async function apply(result,input,solved,tick=async()=>{}){
+  if(!Array.isArray(solved.allocations))throw Error('Solver nie zwrócił rozdziału wspólnych relacji; zaktualizuj serwer.');
+  const groups=input.groups,byKey=new Map(),allocated=new Map(),seen=new Map();
+  for(let i=0;i<groups.length;i++){
+   const [h,n,alts]=groups[i];
+   if(alts.length>1)byKey.set(h+'|'+alts.map(a=>a.join(',')).join(';'),i);
+  }
+  for(const [id,values] of solved.allocations){
+   const g=groups[id];if(!Number.isInteger(id)||!g||g[2].length<2||allocated.has(id)||!Array.isArray(values)||values.length!==g[2].length||values.some(v=>!Number.isFinite(v)||v< -EPS))throw Error('Nieprawidłowy rozdział grupy MILP');
+   const total=values.reduce((s,v)=>s+Math.max(0,v),0);
+   if(!close(total,g[1])||!(total>0))throw Error('MILP zmienił popyt grupy relacji');
+   allocated.set(id,values.map(v=>Math.max(0,v)/total));
+  }
+  if(allocated.size!==byKey.size)throw Error('Niepełny rozdział wspólnych relacji');
+  const batches=result.flexibleBatches||[],totalRecords=batches.reduce((n,b)=>n+b.count,0);
+  let processed=0;
+  for(const batch of batches){
+   const ids=batch.keys.map(k=>byKey.get(k));
+   for(let z=0;z<batch.count;z++){
+    const slab=batch.slabs[Math.floor(z/SLAB)],p=(z%SLAB)*STRIDE;
+    const id=ids[slab[p]],alt=slab[p+1],n=slab[p+2],transfer=!!slab[p+3],kind=batch.kinds[slab[p+4]],a=[slab[p+5],slab[p+6]],b=[slab[p+7],slab[p+8]];
+    const g=groups[id],shares=allocated.get(id);
+    if(!g||!shares||!Number.isInteger(alt)||alt<0||alt>=shares.length||!(n>0)||!Number.isFinite(n))throw Error('Niespójny zapis bazowej relacji MILP');
+    seen.set(id,(seen.get(id)||0)+n);
+    for(let i=0;i<shares.length;i++){
+     const delta=n*(shares[i]-(i===alt?1:0));if(!delta)continue;
+     const [q,u,v]=g[2][i];change(result.plans[q],input.plans[q],u,v,g[0],delta,transfer,kind,a,b);
+    }
+    if(++processed%8192===0)await tick('Rozdział pasażerów MILP',processed,totalRecords);
+   }
+  }
+  for(const id of allocated.keys())if(!close(seen.get(id)||0,groups[id][1]))throw Error('Niepełne odtworzenie wspólnej relacji MILP');
+  // Independently check all reconstructed stop and hourly occupancies against
+  // the solver's predicted line peaks and boarding totals, before publishing.
+  const peaks=solved.linePeaks.map(()=>0),boardings=solved.lineBoardings.map(()=>0);
+  const clean=v=>{if(v< -1e-5)throw Error('Ujemna liczba pasażerów po rozdziale MILP');return Math.max(0,v)};
+  for(let i=0;i<result.plans.length;i++){
+   const p=result.plans[i],meta=input.plans[i],line=meta.line,d=p.diag;
+   p.dailyBoardings=clean(p.dailyBoardings);boardings[line]+=p.dailyBoardings;
+   d.direct=clean(d.direct);d.transfer=clean(d.transfer);
+   if(!close(d.direct+d.transfer,p.dailyBoardings))throw Error('Niezgodna suma wejść po rozdziale MILP');
+   for(const k of Object.keys(d.purposes))d.purposes[k]=clean(d.purposes[k]);
+   for(const [k,v] of d.od){v.n=clean(v.n);if(!v.n)d.od.delete(k)}
+   for(const [k,n] of d.jobs){const v=clean(n);if(v)d.jobs.set(k,v);else d.jobs.delete(k)}
+   let on=0,off=0;for(const c of Object.values(p.stopCounts||{})){c[0]=clean(c[0]);c[1]=clean(c[1]);on+=c[0];off+=c[1]}
+   if(!close(on,p.dailyBoardings)||!close(off,p.dailyBoardings))throw Error('Niezgodne wejścia i wyjścia MILP');
+   for(const load of p.loads){let sum=0;for(let j=0;j<load.length;j++){sum+=load[j];if(j<meta.length-1)peaks[line]=Math.max(peaks[line],clean(sum));else if(!close(sum,0))throw Error('Pasażerowie pozostali na końcu odcinka MILP')}}
+  }
+  if(peaks.some((n,i)=>!close(n,solved.linePeaks[i]))||boardings.some((n,i)=>!close(n,solved.lineBoardings[i])))throw Error('Napełnienia odtworzone z relacji nie odpowiadają rozwiązaniu MILP');
+  if(!close(boardings.reduce((n,v)=>n+v,0),solved.boardings))throw Error('Niezgodna suma wejść MILP');
+  await tick('Sprawdzono bilans pasażerów i napełnienia',totalRecords,totalRecords);
+  result.flexibleBatches=null;
+  return {peaks,boardings,records:totalRecords};
+ }
+ return {recorder,apply};
+})();

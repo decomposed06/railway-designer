@@ -95,10 +95,12 @@ def solve(data):
     # occupancy changes. Fixed-demand legs do not need solver variables.
     events = defaultdict(lambda: defaultdict(list))
     flexible = total_alts = 0
+    group_columns = []
+    exact_allocation = data.get("returnAllocations") is True
     fixed_boarding = [0.] * len(options)
     boarding_vars = [[] for _ in options]
     boarding = 0.
-    for h, demand, alternatives in groups:
+    for group_index, (h, demand, alternatives) in enumerate(groups):
         h = index(h, 24)
         demand = positive(demand, 1e8)
         boarding += demand
@@ -130,6 +132,8 @@ def solve(data):
                     e[a].append((col, v))
                     e[b].append((col, -v))
         if columns:
+            if exact_allocation:
+                group_columns.append((group_index, columns, demand))
             row(((c, 1.) for c in columns), demand, demand)
 
     fixed_peaks = [0.] * len(options)
@@ -170,6 +174,17 @@ def solve(data):
     x = result.x.copy()
     mask = np.asarray(integer, dtype=bool)
     x[mask] = np.round(x[mask])
+    # HiGHS may consider tiny passenger groups satisfied within its numerical
+    # feasibility tolerance. Make every returned allocation exactly conserve
+    # demand, then recheck the complete constraint matrix.
+    for _, cols, demand in group_columns:
+        values = np.maximum(0., x[cols])
+        total = values.sum()
+        if total > 0.:
+            x[cols] = values * (demand / total)
+        else:
+            x[cols] = 0.
+            x[cols[0]] = demand
     actual = matrix @ x
     # Never label a time-limited incumbent feasible without checking it.
     if (not np.isfinite(x).all() or np.any(x < np.asarray(lower) - 1e-6)
@@ -193,12 +208,15 @@ def solve(data):
                 peaks[plan_lines[p]] = max(peaks[plan_lines[p]], load)
     line_boardings = [n + sum(x[c] for c in cols) for n, cols in zip(fixed_boarding, boarding_vars)]
     gap = getattr(result, "mip_gap", None)
-    return {"ok": True, "choices": choices, "optimal": result.status == 0,
+    response = {"ok": True, "choices": choices, "optimal": result.status == 0,
             "gap": float(gap) if gap is not None and math.isfinite(gap) else None,
             "cost": float(np.dot(np.asarray(obj), x)), "groups": len(groups),
             "flexibleGroups": flexible, "boardings": boarding,
             "variables": len(obj), "constraints": len(lo), "nonzeros": int(matrix.nnz),
             "linePeaks": peaks, "lineBoardings": line_boardings}
+    if data.get("returnAllocations") is True:
+        response["allocations"] = [[i, [float(x[c]) for c in cols]] for i, cols, _ in group_columns]
+    return response
 
 
 if __name__ == "__main__":

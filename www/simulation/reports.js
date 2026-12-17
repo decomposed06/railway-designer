@@ -155,18 +155,18 @@ function openNetworkReport(){
  const metrics=[['Linie','lines'],['Przystanki','stops'],['Długość tras (km)','km'],['Wsiadania','boarding'],['Tabor','buses'],['Linie bez pasażerów','zero'],['Linie przeciążone','overloaded']];
  rptSimple(overview,['Wskaźnik','Poprzednio','Teraz','Zmiana'],metrics.map(([label,k])=>[label,rptNum(old?.totals?.[k]),rptNum(current.totals[k]),rptDeltaText(current.totals[k],old?.totals?.[k])]));
  overview.append(rptEl('p',current.assignment||'Brak aktualnego zapisanego wyniku przypisania podróży. Przelicz sieć, aby odświeżyć potoki.'),rptEl('p',gapInfo.textContent,'rpt-muted'),rptEl('p','Wsiadania obejmują przesiadki. Liczba przystanków uwzględnia rzeczywiste lokalizacje obu kierunków; starsze raporty mogły liczyć tylko kierunek A → B.','rpt-muted'));
- if(current.optimizer?.method==='joint-leg-milp-v1'){
-  const opt=current.optimizer,sec=win.section('Optymalizacja korytarzowa (MILP)'),sol=opt.solver;
-  sec.append(rptEl('p',opt.valid?'Weryfikacja OK — brak przeciążonych linii i spadku sumy obsługiwanych podróży.':'UWAGA: wariant eksperymentalny nie przeszedł weryfikacji.','rpt-issue'));
+ if(['joint-leg-milp-v1','fixed-demand-milp-v2'].includes(current.optimizer?.method)){
+  const opt=current.optimizer,sec=win.section('Optymalizacja korytarzowa (MILP)'),sol=opt.solver,frozen=opt.method==='fixed-demand-milp-v2';
+  sec.append(rptEl('p',opt.valid?(frozen?'Kontrola bilansu i pojemności OK — stały popyt, bez ponownego wyboru tras.':'Weryfikacja OK — brak przeciążonych linii i spadku sumy obsługiwanych podróży.'):'UWAGA: wariant eksperymentalny nie przeszedł weryfikacji.','rpt-issue'));
   rptKpis(sec,[['Przypisania całej sieci',rptNum(opt.assignmentPasses)],['Grupy relacji',rptNum(sol.groups)],['Grupy ze wspólnymi liniami',rptNum(sol.flexibleGroups)],['Status solvera',sol.optimal?'Optimum (tolerancja 1%)':'Dopuszczalny plan'],['Koszt względny przed',rptNum(opt.prior.cost)],['Koszt względny po',rptNum(opt.verified.cost)]]);
   rptSimple(sec,['Wskaźnik','Przed zmianą','Weryfikacja','Zmiana'],[
    ['Pojazdy',rptNum(opt.prior.buses),rptNum(opt.verified.buses),rptDeltaText(opt.verified.buses,opt.prior.buses)],
    ['Obsłużone podróże (baza 30 min)',rptNum(opt.baseline.served),rptNum(opt.verified.served),rptDeltaText(opt.verified.served,opt.baseline.served)],
    ['Wsiadania (baza 30 min)',rptNum(opt.baseline.boardings),rptNum(opt.verified.boardings),rptDeltaText(opt.verified.boardings,opt.baseline.boardings)]
   ]);
-  sec.append(rptEl('p','Model zachowuje całe relacje między tymi samymi przystankami i godziny wsiadania z bazowego przypisania. Weryfikacja ponownie wybiera trasy; różnice nie są automatycznie korygowane. Koszt jest względnym wskaźnikiem pracy taboru, nie wynikiem finansowym w PLN.','rpt-muted'));
-  const detail=(opt.lineResults||[]).map(r=>({...r,over:r.verifiedPeak>r.capacity+1e-6,diff:r.verifiedPeak-r.modelPeak}));
-  rptTable(sec,[C('Linia',F,lineMap),C('Plan: wsiadania',r=>r.modelBoarding),C('Weryfikacja: wsiadania',r=>r.verifiedBoarding),C('Plan: szczyt os./h',r=>r.modelPeak),C('Weryfikacja: szczyt os./h',r=>r.verifiedPeak),C('Limit os./h',r=>r.capacity),C('Różnica szczytu',r=>r.diff),C('Ocena',r=>r.over?'Przeciążenie':'OK')],detail,{sort:6,desc:true,search:'Numer linii',searchBy:r=>[r.name],filters:[['all','Wszystkie'],['over','Przeciążone']],match:(r,v)=>v==='all'||r.over});
+  sec.append(rptEl('p',frozen?'Jedno przypisanie bazowe. MILP rozdziela całe nogi podróży między dopuszczalne linie o tych samych przystankach. Napełnienia i wejścia odtworzono z rozdziału i niezależnie sprawdzono jego ograniczenia. Nie sprawdza to rzeczywistego czasu oczekiwania ani możliwości przesiadek w rozkładzie minutowym. Koszt jest wskaźnikiem pracy taboru, nie wynikiem finansowym w PLN.':'Model zachowuje całe relacje między tymi samymi przystankami i godziny wsiadania z bazowego przypisania. Weryfikacja ponownie wybiera trasy; różnice nie są automatycznie korygowane. Koszt jest względnym wskaźnikiem pracy taboru, nie wynikiem finansowym w PLN.','rpt-muted'));
+  const detail=(opt.lineResults||[]).map(r=>({...r,over:r.verifiedPeak>r.capacity+1e-5,diff:r.verifiedPeak-r.modelPeak}));
+  rptTable(sec,[C('Linia',F,lineMap),C('Plan: wsiadania',r=>r.modelBoarding),C(frozen?'Odtworzone wsiadania':'Weryfikacja: wsiadania',r=>r.verifiedBoarding),C('Plan: szczyt os./h',r=>r.modelPeak),C(frozen?'Odtworzony szczyt os./h':'Weryfikacja: szczyt os./h',r=>r.verifiedPeak),C('Limit os./h',r=>r.capacity),C('Różnica szczytu',r=>r.diff),C('Ocena',r=>r.over?'Przeciążenie':'OK')],detail,{sort:6,desc:true,search:'Numer linii',searchBy:r=>[r.name],filters:[['all','Wszystkie'],['over','Przeciążone']],match:(r,v)=>v==='all'||r.over});
  }
  const charts=win.section('Wykresy'),grid=rptEl('div',null,'rpt-chart-grid');charts.append(grid);
  const ranked=rows.filter(r=>r.boarding!=null).sort((a,b)=>b.boarding-a.boarding).slice(0,12);

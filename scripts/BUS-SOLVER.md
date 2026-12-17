@@ -1,4 +1,4 @@
-# Eksperymentalny model korytarzowy
+# Model korytarzowy ze stałym popytem
 
 Na serwerze Ubuntu:
 ```sh
@@ -11,20 +11,28 @@ poprzedni model pozostaje dostępny z listy wyboru.
 
 Model wykonuje przypisanie bazowe przy takcie 30 min, zachowuje zaakceptowane
 pasażerokursy (również nogi podróży z przesiadką) według godziny wsiadania,
-zwraca warianty taboru/taktu dla całej sieci i wykonuje jedno niezależne
-przypisanie kontrolne. Zamiana linii jest możliwa tylko w ramach dopuszczonych
+zwraca warianty taboru/taktu dla całej sieci. Domyślny tryb „MILP – stały popyt
+(1 przypisanie)” zwraca również rozdział pasażerów z każdej elastycznej grupy.
+Przeglądarka zachowuje bazowe relacje OD, przesiadki, godziny wsiadania i
+akceptowany popyt; na podstawie rozdziału MILP odtwarza wejścia, wyjścia,
+cele podróży i godzinowe napełnienia. Wspólne relacje rozdziela bez ponownego
+wyszukiwania tras. Zamiana linii jest możliwa tylko w ramach dopuszczonych
 alternatyw o tych samych fizycznych przystankach początku i końca. Model nie
 optymalizuje rozkładu minutowego, przesiadek ani zmiennych częstotliwości w dobie.
 Koszt jest względny, zgodny z dotychczasowym modelem. Limit solvera: 40 s,
 tolerancja względna 1%, limit całego procesu 65 s. Dopuszczalny incumbent
 może zostać zwrócony bez dowodu optymalności. Limit techniczny taktu: 640 min.
 
-Weryfikacja porównuje liczbę obsługiwanych podróży i przeciążenia; nie zmienia
-wyniku automatycznie. Jeśli wynik zawodzi, zapis eksperymentalnego wariantu
-wymaga potwierdzenia. Porównanie pojedynczych potoków jest w raporcie MILP.
+Kontrola bilansu i pojemności odtwarza przepływy z relacji i sprawdza ich
+zgodność z rozwiązaniem MILP. W razie niespójności plan nie jest zapisywany.
+To plan pojemnościowy, nie niezależna prognoza zachowania pasażerów czy
+wykonalności przesiadek w rozkładzie minutowym. Tryb „MILP – ponowny wybór
+połączeń (2 przypisania)” pozostaje dostępny do porównania; przy nieudanej
+weryfikacji wymaga potwierdzenia zapisu.
 
 Testy:
 ```sh
 python3 -m unittest discover -s tests
 node tests/test_bus_assignment_groups.cjs
+node tests/test_fixed_demand.cjs
 ```
