@@ -144,7 +144,7 @@ function rptDownload(name,data,type='application/json'){const url=URL.createObje
 function openNetworkReport(){
  const lines=getLines(),{latestReport:saved,previousReport:old}=getReports(),current=networkReport(lines,saved?.assignment||null),prior=new Map((old?.rows||[]).map(r=>[String(r.name),r]));
  const dated=saved?.date&&saved.rows?.length===current.rows.length&&current.rows.every(r=>{const s=saved.rows.find(x=>String(x.name)===String(r.name));return s&&['boarding','peak','km','interval','type','buses'].every(k=>s[k]===r[k])});
- if(dated)current.date=saved.date;else current.assignment=null;
+ if(dated){current.date=saved.date;current.optimizer=saved.optimizer||null;}else current.assignment=null;
  const win=rptWindow('Raport sieci',dated?'Wynik: '+new Date(current.date).toLocaleString('pl-PL'):'Bieżący projekt · ostatni raport może nie odpowiadać zmianom w sieci');
  const C=rptCols,F=r=>String(r.name),lineMap=r=>rptLineLink(win,r.name),analysis=r=>rptLineLink(win,r.name,true);
  const previous=r=>prior.get(F(r))?.boarding??null;
@@ -155,6 +155,19 @@ function openNetworkReport(){
  const metrics=[['Linie','lines'],['Przystanki','stops'],['Długość tras (km)','km'],['Wsiadania','boarding'],['Tabor','buses'],['Linie bez pasażerów','zero'],['Linie przeciążone','overloaded']];
  rptSimple(overview,['Wskaźnik','Poprzednio','Teraz','Zmiana'],metrics.map(([label,k])=>[label,rptNum(old?.totals?.[k]),rptNum(current.totals[k]),rptDeltaText(current.totals[k],old?.totals?.[k])]));
  overview.append(rptEl('p',current.assignment||'Brak aktualnego zapisanego wyniku przypisania podróży. Przelicz sieć, aby odświeżyć potoki.'),rptEl('p',gapInfo.textContent,'rpt-muted'),rptEl('p','Wsiadania obejmują przesiadki. Liczba przystanków uwzględnia rzeczywiste lokalizacje obu kierunków; starsze raporty mogły liczyć tylko kierunek A → B.','rpt-muted'));
+ if(current.optimizer?.method==='joint-leg-milp-v1'){
+  const opt=current.optimizer,sec=win.section('Optymalizacja korytarzowa (MILP)'),sol=opt.solver;
+  sec.append(rptEl('p',opt.valid?'Weryfikacja OK — brak przeciążonych linii i spadku sumy obsługiwanych podróży.':'UWAGA: wariant eksperymentalny nie przeszedł weryfikacji.','rpt-issue'));
+  rptKpis(sec,[['Przypisania całej sieci',rptNum(opt.assignmentPasses)],['Grupy relacji',rptNum(sol.groups)],['Grupy ze wspólnymi liniami',rptNum(sol.flexibleGroups)],['Status solvera',sol.optimal?'Optimum (tolerancja 1%)':'Dopuszczalny plan'],['Koszt względny przed',rptNum(opt.prior.cost)],['Koszt względny po',rptNum(opt.verified.cost)]]);
+  rptSimple(sec,['Wskaźnik','Przed zmianą','Weryfikacja','Zmiana'],[
+   ['Pojazdy',rptNum(opt.prior.buses),rptNum(opt.verified.buses),rptDeltaText(opt.verified.buses,opt.prior.buses)],
+   ['Obsłużone podróże (baza 30 min)',rptNum(opt.baseline.served),rptNum(opt.verified.served),rptDeltaText(opt.verified.served,opt.baseline.served)],
+   ['Wsiadania (baza 30 min)',rptNum(opt.baseline.boardings),rptNum(opt.verified.boardings),rptDeltaText(opt.verified.boardings,opt.baseline.boardings)]
+  ]);
+  sec.append(rptEl('p','Model zachowuje całe relacje między tymi samymi przystankami i godziny wsiadania z bazowego przypisania. Weryfikacja ponownie wybiera trasy; różnice nie są automatycznie korygowane. Koszt jest względnym wskaźnikiem pracy taboru, nie wynikiem finansowym w PLN.','rpt-muted'));
+  const detail=(opt.lineResults||[]).map(r=>({...r,over:r.verifiedPeak>r.capacity+1e-6,diff:r.verifiedPeak-r.modelPeak}));
+  rptTable(sec,[C('Linia',F,lineMap),C('Plan: wsiadania',r=>r.modelBoarding),C('Weryfikacja: wsiadania',r=>r.verifiedBoarding),C('Plan: szczyt os./h',r=>r.modelPeak),C('Weryfikacja: szczyt os./h',r=>r.verifiedPeak),C('Limit os./h',r=>r.capacity),C('Różnica szczytu',r=>r.diff),C('Ocena',r=>r.over?'Przeciążenie':'OK')],detail,{sort:6,desc:true,search:'Numer linii',searchBy:r=>[r.name],filters:[['all','Wszystkie'],['over','Przeciążone']],match:(r,v)=>v==='all'||r.over});
+ }
  const charts=win.section('Wykresy'),grid=rptEl('div',null,'rpt-chart-grid');charts.append(grid);
  const ranked=rows.filter(r=>r.boarding!=null).sort((a,b)=>b.boarding-a.boarding).slice(0,12);
  rptBars(grid,'Największe potoki – wsiadania / dobę',ranked.map(r=>({label:lineMap(r),values:old?[r.boarding,r.before]:[r.boarding]})),old?['Teraz','Poprzednio']:['Teraz']);
