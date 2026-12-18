@@ -104,3 +104,17 @@ został zmieniony.
 
 Testy: `python3 -m unittest discover -s tests -p 'test_bus*.py'`
 oraz `node tests/test_service_periods.cjs`.
+
+### Akceptacja obliczonego planu
+
+Dopuszczalny plan awaryjny (bez potwierdzonego optimum) oraz eksperymentalny
+wariant po nieudanej weryfikacji pokazują teraz okno w aplikacji, z bilansem
+podróży, przeciążeniami, liczbą pojazdów i kosztem względnym. Obliczony plan
+czeka w pamięci na decyzję użytkownika; utrata fokusu lub przejście do innej
+karty przeglądarki nie oznacza odrzucenia. Dopiero „Zapisz” uruchamia zapis
+sieci. „Zachowaj poprzedni plan” lub Escape świadomie kończą operację bez
+zmiany częstotliwości. Nie jest to błąd solvera.
+
+W modelu stałego popytu niespełnienie ograniczeń pojemności lub bilansu
+nadal blokuje zapis przed pokazaniem tego okna. Nie zmieniono limitu czasu
+solverów ani kryteriów weryfikacji.
