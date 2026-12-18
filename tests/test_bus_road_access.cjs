@@ -1,7 +1,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const source=fs.readFileSync('www/simulation/demand.js','utf8');
 const start=source.indexOf('function busRoadFactor(');
-const end=source.indexOf('\n}',source.indexOf('return {assign,route,snapPoint:',start))+2;
+const end=source.indexOf('\n}',source.indexOf('return {assign,route,preferredPoints,',start))+2;
 assert(start>=0&&end>start,'Extract production road graph');
 const ctx=vm.createContext({});
 vm.runInContext(`
@@ -46,4 +46,24 @@ assert.ok(Math.abs(g.route(latlon(a),latlon(gate)).km-.36)<1e-8,'Penalty is not 
 const oneWay=graph([f([a,b,c],{highway:'residential'}),f([b,d,gate],service({oneway:'yes'}))],true,true);
 assert.ok(oneWay.route(latlon(a),latlon(gate)));
 assert.equal(oneWay.route(latlon(gate),latlon(a)),null,'One-way service road');
-console.log('Bus road access and routing tests OK');
+// Even when a service road is much shorter than the detour, it may not be
+// used in automation if an ordinary and directionally valid route exists.
+const x=pt(0,0),y=pt(.1,0),up=pt(0,1),down=pt(.1,1);
+const ordinary=f([x,up,down,y],{highway:'residential'});
+const serviceShortcut=f([x,y],service({bus:'designated'}));
+const strict=graph([ordinary,serviceShortcut],true,true);
+const coords=r=>Array.from(r.path,p=>Array.from(p));
+assert.deepEqual(coords(strict.route(latlon(x),latlon(y))),wanted(x,up,down,y),'No optional service shortcut even with a long detour');
+assert.deepEqual(coords(strict.routeManual(latlon(x),latlon(y))),wanted(x,y),'Manual routing keeps weighted service-road access');
+const directedFallback=graph([f([x,up,down,y],{highway:'residential',oneway:'yes'}),serviceShortcut],true,true);
+assert.deepEqual(coords(directedFallback.route(latlon(x),latlon(y))),wanted(x,up,down,y));
+assert.deepEqual(coords(directedFallback.route(latlon(y),latlon(x))),wanted(y,x),'Service road allowed when ordinary route unavailable in this direction');
+const terminal=pt(.1,-.05);
+const necessary=graph([ordinary,serviceShortcut,f([y,terminal],service({}))],true,true);
+assert.deepEqual(coords(necessary.route(latlon(x),latlon(terminal))),wanted(x,up,down,y,terminal),'Only the necessary final service segment is used');
+// Approximate destinations may be served by normal roads within the access
+// limit, while exact clicks and isolated destinations retain service access.
+assert.deepEqual(Array.from(g.preferredPoints(latlon(d),.1),p=>Array.from(p)),wanted(b,d));
+assert.deepEqual(Array.from(g.preferredPoints(latlon(d),.03),p=>Array.from(p)),wanted(d));
+assert.deepEqual(Array.from(g.preferredPoints(latlon(d),.1,p=>Math.abs(p[0]-latlon(d)[0])<1e-8),p=>Array.from(p)),wanted(d),'Respect actual walking-access predicate');
+console.log('Bus road access, strict automatic priority, manual routing and destination snapping tests OK');
