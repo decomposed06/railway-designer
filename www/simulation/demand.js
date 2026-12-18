@@ -674,15 +674,23 @@ async function balanceNetwork(routes){
  frequencyPlan.sharedDemand=sharedDemandMatrix(routes);
  const input=frequencyPlan.solverInput;frequencyPlan.solverInput=null;
  if(!input)throw Error('Brak popytu relacyjnego do optymalizacji');
+ // Baseline loads are materialized arrays. Copy stop counts and OD records
+ // that fixedDemandModel.apply may mutate in place; keep the other arrays.
+ const savedRoutes=routes.map(l=>({...l,diag:structuredClone(l.diag),stopCounts:structuredClone(l.stopCounts),directionResults:l.directionResults?.map(r=>({...r,stopCounts:structuredClone(r.stopCounts)}))}));
+ const savedMissed={...missedSnapshot},savedFlows=missedFlows,savedSummary=frequencyPlan.summary,beforeIntervals=routes.map(l=>l.interval);
+ const inspectOverloads=()=>routes.flatMap(l=>{const w=servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ);return w?.overloaded?[{line:l.name,peak:w.peak,capacity:w.capacity,hour:w.hour,direction:w.direction,extra:w.peak-w.capacity}]:[]});
+ const measure=()=>({...frequencyPlan.stats,buses:routes.reduce((n,l)=>n+l.buses,0),cost:routes.reduce((n,l)=>n+(variable?servicePeriodModel.cost(l,cycleKm(l),fleetTypes[l.vehicleType]):costOf(l)),0)});
+ let solved=null,candidate=null,candidateOverloaded=[],failureDiagnostic=null,stage='solver',accounting=null;
  const periods=variable?servicePeriodModel.masks(input,routes):null,automaticFleet=routes.map(servicePeriodModel.automaticFleet),lineDirections=routes.map(l=>l.circular||l.oneWay?1:2);
  if(variable)prior.cost=priorRoutes.reduce((n,l,i)=>n+servicePeriodModel.cost(l,l.cycle,fleetTypes[l.vehicleType],periods[i]),0);
+ try{
  await netStage('MILP · wspólne relacje: '+input.groups.filter(g=>g[2].length>1).length+' grup · dobór taboru');
  const auth=await fetch('/session-status.php').then(r=>r.json());
  if(!auth.logged_in||!auth.csrf)throw Error('Zaloguj się ponownie, aby uruchomić solver');
  const response=await fetch('/api/bus-solver.php',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':auth.csrf},body:JSON.stringify({...input,options,returnAllocations:frozen,...(variable?{periods,automaticFleet,lineDirections,scheduled:true}:{})})});
- let solved;try{solved=await response.json()}catch(e){throw Error('Solver HTTP '+response.status+' – nieprawidłowa odpowiedź serwera')}
+ try{solved=await response.json()}catch(e){throw Error('Solver HTTP '+response.status+' – nieprawidłowa odpowiedź serwera')}
  if(!response.ok||!solved.ok){
-  const d=solved.diagnostic,box=document.createElement('div'),heading=document.createElement('strong');
+  const d=solved.diagnostic;failureDiagnostic=d??null;const box=document.createElement('div'),heading=document.createElement('strong');
   heading.textContent='Diagnostyka ostatniej próby MILP';box.append(heading);
   const msg=document.createElement('p');let detail=solved.error||'Solver nie znalazł dopuszczalnego planu';
   if(d?.kind==='capacity'&&d.bottlenecks?.length){
@@ -696,6 +704,7 @@ async function balanceNetwork(routes){
   };box.append(download);assignmentProfileBody.append(box);assignmentProfile.open=true;assignmentProfileTitle.textContent='Profiler i diagnoza ostatniej próby MILP';
   throw Error(detail);
  }
+ stage='plan';
  const before=routes.map(l=>l.interval);
  if(variable){
   if(!Array.isArray(solved.servicePlans)||solved.servicePlans.length!==routes.length)throw Error('Nieprawidłowa odpowiedź solvera rozkładów; zaktualizuj serwer.');
@@ -716,7 +725,8 @@ async function balanceNetwork(routes){
   if(!Array.isArray(solved.choices)||solved.choices.length!==routes.length||!solved.choices.every((i,l)=>Number.isInteger(i)&&options[l][i]))throw Error('Nieprawidłowa odpowiedź solvera');
   routes.forEach((l,i)=>{const o=options[i][solved.choices[i]];l.interval=o.interval;l.vehicleType=o.type});
  }
- let missed,accounting=null;
+ stage='reconstruction';
+ let missed;
  if(frozen){
   await netStage('MILP · odtwarzanie napełnień, bez nowego wyboru tras');
   accounting=await fixedDemandModel.apply(baselinePass.result,input,solved,netStage);
@@ -726,21 +736,23 @@ async function balanceNetwork(routes){
   delete solved.allocations; // Do not store all individual allocation variables in the project report.
  }else missed=await frequencyPlan(routes,'Weryfikacja (2/2) · ',true);
  record(frozen?'Napełnienia z rozdziału MILP':'Weryfikacja końcowa – MILP',before);
- const verified={...frequencyPlan.stats,buses:routes.reduce((n,l)=>n+l.buses,0),cost:routes.reduce((n,l)=>n+(variable?servicePeriodModel.cost(l,cycleKm(l),fleetTypes[l.vehicleType]):costOf(l)),0)};
- const overloaded=routes.flatMap(l=>{const w=servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ);return w?.overloaded?[{line:l.name,peak:w.peak,capacity:w.capacity,hour:w.hour,direction:w.direction,extra:Math.max(0,w.peak-w.capacity)}]:[]});
+ stage='validation';
+ const verified=candidate=measure(),overloaded=candidateOverloaded=inspectOverloads();
  if(variable){
   for(const [i,l] of routes.entries()){
-   const real=[0,0];for(let h=0;h<24;h++){const band=periods[i][h],n=Math.max(0,...l.diag.hours[h]);if(band<0&&n>1e-5)throw Error('Popyt poza aktywnym okresem');if(band>=0)real[band]=Math.max(real[band],n)}
-   if(!Array.isArray(solved.periodPeaks?.[i])||real.some((n,k)=>Math.abs(n-solved.periodPeaks[i][k])>Math.max(1e-5,n*1e-8)))throw Error('Niezgodne napełnienia okresowe MILP');
+   const real=[0,0];for(let h=0;h<24;h++){const band=periods[i][h],n=Math.max(0,...l.diag.hours[h]);if(band<0&&n>1e-5)throw Error('Linia '+l.name+', godz. '+h+': popyt '+n.toFixed(3)+' os./h poza aktywnym okresem (oferta 0)');if(band>=0)real[band]=Math.max(real[band],n)}
+   if(!Array.isArray(solved.periodPeaks?.[i])||real.some((n,k)=>Math.abs(n-solved.periodPeaks[i][k])>Math.max(1e-5,n*1e-8)))throw Error('Niezgodne napełnienia okresowe MILP: linia '+l.name+'; odtworzono '+real.join(' / ')+'; solver '+JSON.stringify(solved.periodPeaks?.[i])+'; różnice '+real.map((n,k)=>Number.isFinite(solved.periodPeaks?.[i]?.[k])?(n-solved.periodPeaks[i][k]).toFixed(3):'brak danych').join(' / '));
   }
-  if(Math.abs(verified.cost-solved.cost)>Math.max(.001,solved.cost*1e-8))throw Error('Niezgodny koszt okresowy MILP');
+  if(Math.abs(verified.cost-solved.cost)>Math.max(.001,solved.cost*1e-8))throw Error('Niezgodny koszt okresowy MILP: odtworzono '+verified.cost.toFixed(3)+', solver '+solved.cost+', różnica '+(verified.cost-solved.cost).toFixed(3));
  }
  const loss=baseline.served-verified.served,valid=overloaded.length===0&&loss<=.5,capacityFallback=solved.fallback?.overloaded===true&&solved.fallback?.diagnostic?.kind==='capacity';
- // A declared capacity fallback preserves the complete demand but deliberately
- // cannot carry all of it at the allowed service. Reject accounting mismatches,
- // not a known, reported shortage. Ask for explicit acceptance before saving.
- if(frozen&&(Math.abs(loss)>.5||(!valid&&!capacityFallback)))throw Error('Odtworzony plan MILP nie spełnia wymaganych ograniczeń bilansu lub pojemności');
-
+ // Reject unexpected validation failures without discarding the baseline.
+ // An explicitly declared capacity-only fallback retains the existing review.
+ const boardingDelta=verified.boardings-baseline.boardings;
+ const boardingTolerance=Math.max(.001,Math.abs(baseline.boardings)*1e-8);
+ if((!valid&&!(frozen&&capacityFallback))||(frozen&&(Math.abs(loss)>.5||Math.abs(boardingDelta)>boardingTolerance))){
+  throw Error('Odtworzony plan MILP nie spełnia ograniczeń: różnica podróży '+(-loss).toFixed(3)+'; różnica wsiadań '+boardingDelta.toFixed(3)+'; przeciążone linie '+overloaded.length);
+ }
  frequencyPlan.optimizer={method:variable?'fixed-demand-scheduled-v2':frozen?'fixed-demand-milp-v2':'joint-leg-milp-v1',assignmentPasses:frozen?1:2,prior,baseline,verified,solver:solved,overloaded,loss,valid,accountingRecords:accounting?.records??null,lineResults:routes.map((l,i)=>({name:l.name,modelPeak:solved.linePeaks?.[i],modelBoarding:solved.lineBoardings?.[i],verifiedPeak:l.diag?.peak?.n??l.peak,verifiedBoarding:accounting?.boardings[i]??l.dailyBoardings,capacity:variable?servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ)?.capacity??0:options[i][solved.choices[i]].capacity,periodPeaks:solved.periodPeaks?.[i],frequency:servicePeriodModel.label(l),overloaded:overloaded.some(o=>o.line===l.name)}))};
  frequencyPlan.iterations=history;
  frequencyPlan.summary+=' · MILP: '+(solved.optimal?'optimum w zadanej tolerancji':capacityFallback?'plan awaryjny z niedoborem pojemności':solved.fallback?'plan awaryjny (nieoptymalny)':'rozwiązanie dopuszczalne, bez potwierdzenia optimum')+(frozen?' · 1 przypisanie · stały popyt · kontrola bilansu i pojemności':' · 2 przypisania')+(variable?' · takty lub kursy kierunkowe · koszt względny doby (godziny popytu) ':' · koszt względny ')+prior.cost.toFixed(1)+' → '+verified.cost.toFixed(1)+(capacityFallback?' · przypisane podróże (nie gwarantuje przewozu wszystkich) ':' · obsłużone podróże ')+Math.round(baseline.served)+' → '+Math.round(verified.served)+' · przeciążone linie: '+overloaded.length+(valid?(frozen?' · plan pojemnościowy OK (bez symulacji rozkładu)':' · weryfikacja OK'):capacityFallback?' · UWAGA: niedobór pojemności; zachowano popyt bazowy':' · UWAGA: plan eksperymentalny nie przeszedł weryfikacji');
@@ -752,8 +764,33 @@ async function balanceNetwork(routes){
   await netStage('Zaakceptowano plan MILP · przygotowanie zapisu');
  }
  return missed;
+ }catch(e){
+  if(milpPlanReview.isCancelled(e))throw e;
+  // Restore pre-MILP service and the new, unmodified baseline assignment.
+  routes.forEach((l,i)=>{
+   for(const k of Object.keys(l))if(!(k in savedRoutes[i]))delete l[k];
+   Object.assign(l,savedRoutes[i]);
+   const p=priorRoutes[i];l.interval=p.interval;l.vehicleType=p.vehicleType;
+   if(p.servicePlan)l.servicePlan=p.servicePlan;else delete l.servicePlan;
+   l.buses=fleetCount(l);lineDiagnostics.set(l,l.diag);
+  });
+  missedSnapshot=savedMissed;missedFlows=savedFlows;missedRoadCache=null;
+  frequencyPlan.stats={...baseline};frequencyPlan.summary=savedSummary;
+  const retained=measure(),overloaded=inspectOverloads();
+  const solver=solved&&typeof solved==='object'?{...solved}:{};
+  delete solver.allocations;
+  const signed=n=>Number.isFinite(n)?(n>=0?'+':'')+n.toFixed(3):'nie ustalono';
+  const deltaServed=candidate?candidate.served-baseline.served:null,deltaBoardings=candidate?candidate.boardings-baseline.boardings:null;
+  const reason=String(e?.message||e);
+  frequencyPlan.optimizer={method:variable?'fixed-demand-scheduled-v2':frozen?'fixed-demand-milp-v2':'joint-leg-milp-v1',assignmentPasses:frozen||!candidate?1:2,prior,baseline,verified:retained,solver,overloaded,loss:0,valid:false,rejected:true,failure:{stage,reason,diagnostic:failureDiagnostic,accounting:e?.milpDiagnostic?{...e.milpDiagnostic,lineName:routes[e.milpDiagnostic.line]?.name??null}:null,candidate,deltaServed,deltaBoardings,overloaded:candidateOverloaded},lineResults:routes.map(l=>({name:l.name,verifiedPeak:l.diag?.peak?.n??l.peak,verifiedBoarding:l.dailyBoardings,capacity:servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ)?.capacity??0,frequency:servicePeriodModel.label(l),overloaded:overloaded.some(o=>o.line===l.name)}))};
+  record('Odrzucono plan MILP – zachowano popyt bazowy i poprzedni tabor',beforeIntervals);
+  frequencyPlan.iterations=history;
+  frequencyPlan.summary+=' · MILP odrzucony: '+reason+' · Różnica podróży: '+signed(deltaServed)+' · Różnica wsiadań: '+signed(deltaBoardings)+' · Zachowano przypisanie bazowe i poprzedni plan taborowy; linie powyżej docelowej pojemności: '+overloaded.length;
+  const pre=document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=JSON.stringify(frequencyPlan.optimizer,null,2);assignmentProfileBody.append(pre);assignmentProfile.open=true;
+  return frozen?baselinePass.missed:Math.round(baseline.unserved+baseline.lostAccess);
+ }
 }
-recalcFreq.onclick=async()=>{if(demandRestorePending){alert('Trwa wczytywanie potoków z serwera.');return}if(generate.disabled||optimizingAll||activeEditor){alert('Zakończ trwające obliczenia lub edycję trasy.');return}if(!lines.length){alert('Brak linii do przeliczenia.');return}if(!flows.length){status.textContent='Brak potoków podróży na tym komputerze.';if(confirm('Brak wczytanych potoków podróży. Sprawdź komunikat w sekcji Symulacja podróży. Wygenerować nowe? Po zakończeniu kliknij ponownie Przelicz zapotrzebowanie.')){run.scrollIntoView({block:'center'});run.click()}return;}netOutcome.hidden=true;status.textContent='Rozpoczynam przeliczanie sieci…';generate.disabled=recalcFreq.disabled=true;releaseCoverageForAssignment();recalcAssigning=true;missedDrawVersion++;missedLayer.clearLayers();clearMissedFocus();missedRoadCache=null;missedGraph=null;missedFeatures=null;const oldMissed={snapshot:missedSnapshot,flows:missedFlows};try{const before=latestReport||networkReport(lines);const next=lines.map(l=>{const {loads,directionResults,diag,stopCounts,...route}=l;return structuredClone(route)});const missed=await balanceNetwork(next);if(!await persistNetwork(next))throw Error('Serwer nie potwierdził zapisu sieci');lines=next;previousReport=before;latestReport=networkReport(next,frequencyPlan.summary);latestReport.iterations=frequencyPlan.iterations;latestReport.optimizer=frequencyPlan.optimizer;latestReport.sharedDemand=frequencyPlan.sharedDemand;latestReport.corridors=corridorReport(next);console.table(latestReport.corridors);const corridorPre=document.createElement('pre');corridorPre.textContent='Raport pojemności odcinków\\n'+latestReport.corridors.map(r=>r.line+' · '+r.from+' → '+r.to+' · '+r.status+' · '+r.peak+'/'+r.capacity+' os./h · '+r.km+' km').join('\\n');assignmentProfileBody.append(corridorPre);saveSettings();recalcAssigning=false;renderNet();if(map.hasLayer(missedLayer))scheduleMissedRoad();status.textContent='Przeliczono częstotliwości; '+frequencyPlan.summary;netOutcome.textContent=status.textContent;netOutcome.style.color=frequencyPlan.optimizer?.valid===false?'#b45309':'#15803d';netOutcome.hidden=false}catch(e){missedSnapshot=oldMissed.snapshot;missedFlows=oldMissed.flows;const cancelled=milpPlanReview.isCancelled(e);status.textContent=cancelled?'Obliczenia zakończone – pozostawiono poprzedni plan częstotliwości.':'Nie ukończono przeliczenia: '+e.message;netOutcome.textContent=status.textContent;netOutcome.style.color=cancelled?'#475569':'#b91c1c';netOutcome.hidden=false;if(!cancelled)console.error(e);recalcAssigning=false;scheduleCoverage();if(map.hasLayer(missedLayer))scheduleMissedRoad()}finally{recalcAssigning=false;generate.disabled=recalcFreq.disabled=false;netProgress.hidden=netProgressText.hidden=true}};
+recalcFreq.onclick=async()=>{if(demandRestorePending){alert('Trwa wczytywanie potoków z serwera.');return}if(generate.disabled||optimizingAll||activeEditor){alert('Zakończ trwające obliczenia lub edycję trasy.');return}if(!lines.length){alert('Brak linii do przeliczenia.');return}if(!flows.length){status.textContent='Brak potoków podróży na tym komputerze.';if(confirm('Brak wczytanych potoków podróży. Sprawdź komunikat w sekcji Symulacja podróży. Wygenerować nowe? Po zakończeniu kliknij ponownie Przelicz zapotrzebowanie.')){run.scrollIntoView({block:'center'});run.click()}return;}netOutcome.hidden=true;status.textContent='Rozpoczynam przeliczanie sieci…';generate.disabled=recalcFreq.disabled=true;releaseCoverageForAssignment();recalcAssigning=true;missedDrawVersion++;missedLayer.clearLayers();clearMissedFocus();missedRoadCache=null;missedGraph=null;missedFeatures=null;const oldMissed={snapshot:missedSnapshot,flows:missedFlows};try{const before=latestReport||networkReport(lines);const next=lines.map(l=>{const {loads,directionResults,diag,stopCounts,...route}=l;return structuredClone(route)});const missed=await balanceNetwork(next);if(!await persistNetwork(next))throw Error('Serwer nie potwierdził zapisu sieci');lines=next;previousReport=before;latestReport=networkReport(next,frequencyPlan.summary);latestReport.iterations=frequencyPlan.iterations;latestReport.optimizer=frequencyPlan.optimizer;latestReport.sharedDemand=frequencyPlan.sharedDemand;latestReport.corridors=corridorReport(next);console.table(latestReport.corridors);const corridorPre=document.createElement('pre');corridorPre.textContent='Raport pojemności odcinków\\n'+latestReport.corridors.map(r=>r.line+' · '+r.from+' → '+r.to+' · '+r.status+' · '+r.peak+'/'+r.capacity+' os./h · '+r.km+' km').join('\\n');assignmentProfileBody.append(corridorPre);saveSettings();recalcAssigning=false;renderNet();if(map.hasLayer(missedLayer))scheduleMissedRoad();status.textContent=(frequencyPlan.optimizer?.rejected?'Przypisanie zakończone. Optymalizacja taboru nieudana; ':'Przeliczono częstotliwości; ')+frequencyPlan.summary;netOutcome.textContent=status.textContent;netOutcome.style.color=frequencyPlan.optimizer?.valid===false?'#b45309':'#15803d';netOutcome.hidden=false}catch(e){missedSnapshot=oldMissed.snapshot;missedFlows=oldMissed.flows;const cancelled=milpPlanReview.isCancelled(e);status.textContent=cancelled?'Obliczenia zakończone – pozostawiono poprzedni plan częstotliwości.':'Nie ukończono przeliczenia: '+e.message;netOutcome.textContent=status.textContent;netOutcome.style.color=cancelled?'#475569':'#b91c1c';netOutcome.hidden=false;if(!cancelled)console.error(e);recalcAssigning=false;scheduleCoverage();if(map.hasLayer(missedLayer))scheduleMissedRoad()}finally{recalcAssigning=false;generate.disabled=recalcFreq.disabled=false;netProgress.hidden=netProgressText.hidden=true}};
 const toleranceLabel=make('span',' Dopuszczalna utrata obsługiwanych podróży: 10% '),tolerance=make('input');tolerance.type='range';tolerance.min=0;tolerance.max=30;tolerance.step=1;tolerance.value=10;tolerance.oninput=()=>{toleranceLabel.textContent=' Dopuszczalna utrata obsługiwanych podróży: '+tolerance.value+'% '};
 const optimize=document.createElement('button'),undoOptimize=document.createElement('button');let optimizationBackup=null;undoOptimize.disabled=true;
 undoOptimize.onclick=()=>{if(!optimizationBackup||generate.disabled||optimizingAll||activeEditor)return;try{persistNetwork(optimizationBackup)}catch(e){alert(e.message);return}lines=optimizationBackup;optimizationBackup=null;undoOptimize.disabled=true;renderNet();status.textContent='Przywrócono poprzednią sieć'};
