@@ -19,6 +19,11 @@
  function label(l){const p=l.servicePlan;if(!valid(p))return (Number(l.interval)||0)+' min';const {max,min}=limits(l);return !min?'bez kursów':(max===min?String(min):max+'/'+min)+' min'}
  function peakHours(l){const p=l.servicePlan;if(!valid(p)||p.intervals[0]===p.intervals[1]||!p.intervals[1])return [];return p.hours.flatMap((b,h)=>b===1?[h]:[])}
  function hourRanges(list){const result=[];for(const h of list){const last=result.at(-1);if(last&&last[1]===h)last[1]=h+1;else result.push([h,h+1])}return result.map(([a,b])=>String(a).padStart(2,'0')+'–'+String(b).padStart(2,'0')).join(', ')}
+ // The shortest active headway determines the automatic vehicle size.
+ // Off-peak may remain arbitrarily sparse; an explicit vehicle override
+ // is deliberately respected, as is a line with no service at all.
+ function automaticFleet(l){return !l.vehicleMode||l.vehicleMode==='auto'}
+ function fleetAllowed(type,interval,auto=true){return !auto||!(interval>0)||interval<=({articulated:30,solo:60}[type]??Infinity)}
  function capacity(l,h,cap){const interval=at(l,h);return interval>0?60/interval*cap:0}
  function worst(l,cap){let out={util:0,peak:0,capacity:0,hour:0,overloaded:false};if(!Array.isArray(l.diag?.hours))return null;
   let found=false;for(let h=0;h<24;h++){const n=Math.max(0,...(l.diag.hours[h]||[])),c=capacity(l,h,cap),util=c>0?n/c:n>EPS?Infinity:0;if(c===0&&n<=EPS)continue;
@@ -28,5 +33,5 @@
  function fleet(l,cycle){const n=limits(l).min;return n>0?Math.ceil(cycle/n):0}
  function vehicleKm(l,cycleKm,legacyHours=18){if(!valid(l.servicePlan))return l.interval>0?cycleKm*legacyHours*60/l.interval:0;return Array.from({length:24},(_,h)=>at(l,h)).reduce((n,i)=>n+(i>0?cycleKm*60/i:0),0)}
  function cost(l,cycleKm,t,hours=null){if(!t)return 0;let v=0;for(let h=0;h<24;h++){if(!valid(l.servicePlan)&&hours&&hours[h]<0)continue;const i=at(l,h);if(i>0)v+=Math.ceil((cycleKm/25*60+10)/i)*(1+.25*t.cost)+cycleKm*60/i*t.cost/25}return v}
- return {masks,valid,at,limits,label,peakHours,hourRanges,capacity,worst,fleet,vehicleKm,cost};
+ return {masks,valid,at,limits,label,peakHours,hourRanges,automaticFleet,fleetAllowed,capacity,worst,fleet,vehicleKm,cost};
 });

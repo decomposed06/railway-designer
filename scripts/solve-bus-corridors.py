@@ -346,15 +346,38 @@ def solve(data):
     if not (1 <= len(options) <= 500 and 1 <= len(plans) <= 1500 and len(groups) <= MAX_GROUPS
             and len(periods) == len(options)):
         raise ValueError("Przekroczony limit wielkości modelu okresowego")
+    # Automatic fleets keep the existing sizing rule in the *fastest active*
+    # period: articulated at most 30 min, solo at most 60 min, mini unrestricted.
+    # A busy peak may justify a large bus even with a long off-peak headway.
+    # Manual fleet selection is an explicit exception. Older clients which do
+    # not send the flag offered only one type when the fleet was locked.
+    automatic = data.get("automaticFleet")
+    if automatic is not None and (not isinstance(automatic, list)
+                                  or len(automatic) != len(options)
+                                  or any(type(v) is not bool for v in automatic)):
+        raise ValueError("Nieprawidłowe ustawienia automatycznego taboru")
+    max_headway = {"articulated": 30, "solo": 60}
     expanded_options, source, pairs = [], [], []
     for line, (choices, mask) in enumerate(zip(options, periods)):
         if not isinstance(mask, list) or len(mask) != 24 or any(type(h) is not int or h not in (-1, 0, 1) for h in mask):
             raise ValueError("Nieprawidłowe godziny okresów")
         if not 1 <= len(choices) <= 100:
             raise ValueError("Nieprawidłowe warianty okresowe")
+        auto = automatic[line] if automatic is not None else len({o.get("type") for o in choices}) > 1
+        fast_band = 1 if 1 in mask else 0 if 0 in mask else None
         for period in (0, 1):
             hours = mask.count(period)
-            accepted = [(i, o) for i, o in enumerate(choices) if hours or o["interval"] == 0]
+            # Peak capacity >= base capacity is already enforced for the same
+            # vehicle type. Restrict its shortest active headway, not the
+            # off-peak service: a 120/15 articulated plan is valid, 640/320 is not.
+            def allowed(o):
+                interval = o["interval"]
+                if not hours:
+                    return interval == 0
+                if auto and period == fast_band and interval > 0:
+                    return interval <= max_headway.get(o.get("type"), math.inf)
+                return True
+            accepted = [(i, o) for i, o in enumerate(choices) if allowed(o)]
             if not accepted:
                 raise ValueError("Brak wariantu bez kursów")
             expanded_options.append([{**o, "cost": o["cost"] * hours} for _, o in accepted])

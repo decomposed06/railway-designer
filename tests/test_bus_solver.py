@@ -156,6 +156,63 @@ class PeriodTest(unittest.TestCase):
         self.assertFalse(r["ok"])
         b=r["diagnostic"]["bottlenecks"][0]
         self.assertEqual((b["line"],b["plan"],b["hour"]),(0,0,13))
+    def test_automatic_fleet_limits_fastest_active_band(self):
+        # Reproduce the old regression: a cheap 320-minute articulated
+        # service wins even for a handful of passengers if options are not
+        # filtered. The same one-vehicle policy remains across the periods.
+        opts = [{"type": t, "interval": 0, "capacity": 0, "cost": 0}
+                for t in ("mini", "solo", "articulated")]
+        opts += [
+            {"type": "mini", "interval": 120, "capacity": 12, "cost": 7},
+            {"type": "mini", "interval": 60, "capacity": 24, "cost": 9},
+            {"type": "solo", "interval": 320, "capacity": 13, "cost": 2},
+            {"type": "solo", "interval": 60, "capacity": 60, "cost": 15},
+            {"type": "articulated", "interval": 640, "capacity": 8, "cost": 1},
+            {"type": "articulated", "interval": 320, "capacity": 17, "cost": 3},
+            {"type": "articulated", "interval": 30, "capacity": 180, "cost": 25},
+            {"type": "articulated", "interval": 15, "capacity": 360, "cost": 44},
+        ]
+        mask = [-1] * 24
+        mask[9], mask[14] = 0, 1
+        data = {"options": [opts], "plans": self.d["plans"], "periods": [mask],
+                "automaticFleet": [True], "groups": [[9, 6, [[0, 0, 2]]], [14, 11, [[0, 0, 2]]]]}
+        r = solver.solve(data)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual([opts[i]["type"] for i in r["periodChoices"][0]], ["mini", "mini"])
+        # If the peak requires an articulated bus, sparse off-peak operation
+        # remains allowed. No blanket maximum headway is imposed.
+        data["groups"][1][1] = 170
+        r = solver.solve(data)
+        self.assertTrue(r["ok"], r)
+        base, peak = [opts[i] for i in r["periodChoices"][0]]
+        self.assertEqual((base["type"], base["interval"], peak["type"], peak["interval"]),
+                         ("articulated", 640, "articulated", 30))
+        # A manual lock can intentionally keep the larger vehicle.
+        data["groups"][1][1] = 11
+        data["automaticFleet"] = [False]
+        manual = [o for o in opts if o["type"] == "articulated"]
+        data["options"] = [manual]
+        r = solver.solve(data)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual([manual[i]["interval"] for i in r["periodChoices"][0]], [640, 320])
+        # Only the base band is active; it must obey the same sizing rule.
+        data["options"] = [opts]
+        data["automaticFleet"] = [True]
+        mask[14] = -1
+        data["groups"] = data["groups"][:1]
+        r = solver.solve(data)
+        self.assertTrue(r["ok"], r)
+        base, peak = [opts[i] for i in r["periodChoices"][0]]
+        self.assertEqual((base["type"], peak["interval"]), ("mini", 0))
+        # Only the peak band is active, including old clients without a flag.
+        mask[9], mask[14] = -1, 1
+        data["groups"] = [[14, 11, [[0, 0, 2]]]]
+        del data["automaticFleet"]
+        r = solver.solve(data)
+        self.assertTrue(r["ok"], r)
+        base, peak = [opts[i] for i in r["periodChoices"][0]]
+        self.assertEqual((base["interval"], peak["type"]), (0, "mini"))
+
     def test_fallback_with_type_coupling(self):
         from unittest.mock import patch
         import scipy.optimize

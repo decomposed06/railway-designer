@@ -288,7 +288,7 @@ function fleetChoice(l,peak,maxInterval=Infinity){
  for(const [type,t] of Object.entries(fleetTypes)){
  if(l.vehicleMode&&l.vehicleMode!=='auto'&&l.vehicleMode!==type)continue;
  const cap=t.capacity*Number(occupancy.value)/100;
- for(const interval of intervals){if(interval>maxInterval)continue;if(!l.vehicleMode||l.vehicleMode==='auto'){if(type==='articulated'&&interval>30)continue;if(type==='solo'&&interval>60)continue;}const buses=Math.ceil(cycle/interval),capacity=60/interval*cap,adequate=capacity>=peak;
+ for(const interval of intervals){if(interval>maxInterval)continue;if(!servicePeriodModel.fleetAllowed(type,interval,servicePeriodModel.automaticFleet(l)))continue;const buses=Math.ceil(cycle/interval),capacity=60/interval*cap,adequate=capacity>=peak;
  // Relative hourly driver cost plus vehicle availability and distance-related operating cost.
  const cost=buses*(1+.25*t.cost)+(cycleKm(l)*60/interval)*t.cost/25;
  choices.push({type,interval,buses,cost,capacity,score:cost*(1+weight),lawful:interval<=walk,adequate});
@@ -648,7 +648,7 @@ async function balanceNetwork(routes){
  
  const intervalList=[640,320,160,120,90,60,45,40,30,20,15,12,10,7.5,6,5,4,3,2,1],occ=Number(occupancy.value)/100;
  const options=routes.map(l=>{const km=cycleKm(l),cycle=km/25*60+10,choices=[];for(const [type,t] of Object.entries(fleetTypes)){if(l.vehicleMode&&l.vehicleMode!=='auto'&&l.vehicleMode!==type)continue;for(const interval of intervalList){
- if(!variable&&(!l.vehicleMode||l.vehicleMode==='auto')&&((type==='articulated'&&interval>30)||(type==='solo'&&interval>60)))continue;
+ if(!variable&&!servicePeriodModel.fleetAllowed(type,interval,servicePeriodModel.automaticFleet(l)))continue;
  const buses=Math.ceil(cycle/interval),cost=buses*(1+.25*t.cost)+km*60/interval*t.cost/25;choices.push({type,interval,buses,cost,capacity:60/interval*t.capacity*occ});
  }if(variable)choices.push({type,interval:0,buses:0,cost:0,capacity:0});}return choices});
  const costOf=(l)=>{const t=fleetTypes[l.vehicleType],km=cycleKm(l),buses=Math.ceil((km/25*60+10)/l.interval);return t?buses*(1+.25*t.cost)+km*60/l.interval*t.cost/25:0};
@@ -661,12 +661,12 @@ async function balanceNetwork(routes){
  frequencyPlan.sharedDemand=sharedDemandMatrix(routes);
  const input=frequencyPlan.solverInput;frequencyPlan.solverInput=null;
  if(!input)throw Error('Brak popytu relacyjnego do optymalizacji');
- const periods=variable?servicePeriodModel.masks(input,routes):null;
+ const periods=variable?servicePeriodModel.masks(input,routes):null,automaticFleet=routes.map(servicePeriodModel.automaticFleet);
  if(variable)prior.cost=priorRoutes.reduce((n,l,i)=>n+servicePeriodModel.cost(l,l.cycle,fleetTypes[l.vehicleType],periods[i]),0);
  await netStage('MILP · wspólne relacje: '+input.groups.filter(g=>g[2].length>1).length+' grup · dobór taboru');
  const auth=await fetch('/session-status.php').then(r=>r.json());
  if(!auth.logged_in||!auth.csrf)throw Error('Zaloguj się ponownie, aby uruchomić solver');
- const response=await fetch('/api/bus-solver.php',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':auth.csrf},body:JSON.stringify({...input,options,returnAllocations:frozen,...(variable?{periods}:{})})});
+ const response=await fetch('/api/bus-solver.php',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':auth.csrf},body:JSON.stringify({...input,options,returnAllocations:frozen,...(variable?{periods,automaticFleet}:{})})});
  let solved;try{solved=await response.json()}catch(e){throw Error('Solver HTTP '+response.status+' – nieprawidłowa odpowiedź serwera')}
  if(!response.ok||!solved.ok){
   const d=solved.diagnostic,box=document.createElement('div'),heading=document.createElement('strong');
@@ -679,14 +679,18 @@ async function balanceNetwork(routes){
    box.append(msg,report);msg.textContent=detail+' Poprzedni plan pozostaje bez zmian.';
   }else{msg.textContent=detail;box.append(msg)}
   const download=document.createElement('button');download.type='button';download.textContent='Pobierz model diagnostyczny (JSON)';download.onclick=()=>{
-   const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({...input,options,returnAllocations:frozen,...(variable?{periods}:{}),lineNames:routes.map(l=>l.name),diagnostic:d})],{type:'application/json'}));a.href=url;a.download='diagnostyka-milp.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+   const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({...input,options,returnAllocations:frozen,...(variable?{periods,automaticFleet}:{}),lineNames:routes.map(l=>l.name),diagnostic:d})],{type:'application/json'}));a.href=url;a.download='diagnostyka-milp.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   };box.append(download);assignmentProfileBody.append(box);assignmentProfile.open=true;assignmentProfileTitle.textContent='Profiler i diagnoza ostatniej próby MILP';
   throw Error(detail);
  }
  const before=routes.map(l=>l.interval);
  if(variable){
   if(!Array.isArray(solved.periodChoices)||solved.periodChoices.length!==routes.length||!solved.periodChoices.every((v,i)=>Array.isArray(v)&&v.length===2&&v.every(j=>Number.isInteger(j)&&options[i][j])&&options[i][v[0]].type===options[i][v[1]].type))throw Error('Nieprawidłowa odpowiedź solvera okresowego; zaktualizuj serwer.');
-  routes.forEach((l,i)=>{const os=solved.periodChoices[i].map(j=>options[i][j]);l.vehicleType=os[0].type;l.servicePlan={version:1,intervals:os.map(o=>o.interval),hours:periods[i]};l.interval=servicePeriodModel.limits(l).min||640});
+  // Validate all choices before changing any line. An older backend which
+  // silently ignores the sizing rule must not save a new invalid plan.
+  const plans=solved.periodChoices.map((v,i)=>{const os=v.map(j=>options[i][j]),plan={version:1,intervals:os.map(o=>o.interval),hours:periods[i]},fast=servicePeriodModel.limits({servicePlan:plan}).min;return {type:os[0].type,plan,fast}});
+  if(plans.some((p,i)=>!servicePeriodModel.fleetAllowed(p.type,p.fast,automaticFleet[i])))throw Error('Solver zwrócił zbyt duży tabor dla rzadko kursującej linii '+routes[plans.findIndex((p,i)=>!servicePeriodModel.fleetAllowed(p.type,p.fast,automaticFleet[i]))].name+'; zaktualizuj solver na serwerze i przelicz ponownie.');
+  routes.forEach((l,i)=>{const p=plans[i];l.vehicleType=!p.fast&&automaticFleet[i]?'mini':p.type;l.servicePlan=p.plan;l.interval=p.fast||640});
  }else{
   if(!Array.isArray(solved.choices)||solved.choices.length!==routes.length||!solved.choices.every((i,l)=>Number.isInteger(i)&&options[l][i]))throw Error('Nieprawidłowa odpowiedź solvera');
   routes.forEach((l,i)=>{const o=options[i][solved.choices[i]];l.interval=o.interval;l.vehicleType=o.type});
