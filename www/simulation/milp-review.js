@@ -9,14 +9,21 @@
  const pair=(a,b,d=0)=>fmt(a,d)+' → '+fmt(b,d);
  function summary(p){
   const valid=p.valid===true,over=p.overloaded?.length??0,loss=Number.isFinite(p.loss)?p.loss:null;
-  return {valid,title:valid?'Plan awaryjny MILP – decyzja o zapisie':'Plan MILP nie przeszedł weryfikacji',
-   info:valid?'Solver znalazł dopuszczalny plan, ale nie potwierdził optimum. Pojemność i bilans podróży zostały sprawdzone.':'Plan ma niedobór pojemności lub nie zachował bilansu podróży. Zapis jest eksperymentalny i wymaga świadomej decyzji.',
-   rows:[['Obsługiwane podróże (popyt bazowy → po optymalizacji)',pair(p.baseline?.served,p.verified?.served)],
+  const capacityFallback=!valid&&p.solver?.fallback?.overloaded===true;
+  const rows=[[capacityFallback?'Przypisane podróże (baza → plan)':'Obsługiwane podróże (popyt bazowy → po optymalizacji)',pair(p.baseline?.served,p.verified?.served)],
     ['Różnica podróży',loss===null?'—':fmt(-loss,1)],['Przeciążone linie',fmt(over)],
     ['Szacowana liczba pojazdów (poprzednio → nowy plan)',pair(p.prior?.buses,p.verified?.buses)],
-    ['Koszt względny (poprzednio → nowy plan)',pair(p.prior?.cost,p.verified?.cost,1)]],
-   reason:p.solver?.fallback?.reason??null,
-   accept:valid?'Zapisz sprawdzony plan':'Zapisz wariant eksperymentalny'};
+    ['Koszt względny (poprzednio → nowy plan)',pair(p.prior?.cost,p.verified?.cost,1)]];
+  if(capacityFallback){
+   for(const b of [...(p.overloaded||[])].sort((a,b)=>(b.extra??0)-(a.extra??0)).slice(0,5)){
+    rows.push(['Linia '+b.line+(Number.isInteger(b.hour)?' · '+String(b.hour).padStart(2,'0')+':00':''),fmt(b.peak,2)+' / '+fmt(b.capacity,2)+' os./h/kier. (brakuje '+fmt(b.extra??b.peak-b.capacity,2)+')']);
+   }
+   if(over>5)rows.push(['Pozostałe linie z niedoborem',fmt(over-5)+' · raport sieci']);
+  }
+  return {valid,title:capacityFallback?'Plan gotowy – pozostał niedobór pojemności':valid?'Plan awaryjny MILP – decyzja o zapisie':'Plan MILP nie przeszedł weryfikacji',
+   info:capacityFallback?'Przeliczono całą sieć z zachowaniem przypisanego popytu. Wybrane takty i tabor są dozwolone, ale nie wystarczą na wskazanych liniach. Potoki oznaczają zapotrzebowanie, a nie gwarantowaną liczbę przewiezionych osób. Możesz zapisać ten wariant i poprawić linie z niedoborem.':valid?'Solver znalazł dopuszczalny plan, ale nie potwierdził optimum. Pojemność i bilans podróży zostały sprawdzone.':'Plan ma niedobór pojemności lub nie zachował bilansu podróży. Zapis jest eksperymentalny i wymaga świadomej decyzji.',
+   rows,reason:p.solver?.fallback?.reason??null,
+   accept:capacityFallback?'Zapisz plan z niedoborem':valid?'Zapisz sprawdzony plan':'Zapisz wariant eksperymentalny'};
  }
  function ask(plan,doc=globalThis.document){
   if(!needsReview(plan))return Promise.resolve(true);

@@ -55,5 +55,30 @@ class ScheduleTest(unittest.TestCase):
         self.assertTrue(r["ok"],r)
         if r["servicePlans"][0]["mode"]=="regular":
             self.assertNotIn(120,r["servicePlans"][0]["intervals"])
+    def test_capacity_fallback_keeps_full_demand_and_other_lines(self):
+        # Reproduce line C: mini locked, maximum 135 per hour, demand 192.17.
+        d=self.model([[14,192.17,[[0,0,2]]],[8,20,[[1,0,2]]]],lines=2)
+        d["options"][0]=[o for o in opts(20) if o["type"]=="mini"]
+        d["automaticFleet"][0]=False
+        r=solver.solve(d)
+        self.assertTrue(r["ok"],r)
+        self.assertFalse(r["optimal"])
+        self.assertTrue(r["fallback"]["overloaded"])
+        self.assertEqual(r["servicePlans"][0],dict(type="mini",mode="regular",intervals=[0,10]))
+        self.assertEqual(r["servicePlans"][1],dict(type="mini",mode="sparse",departures=[[8],[]]))
+        self.assertEqual(r["lineBoardings"],[192.17,20.])
+        b=r["fallback"]["diagnostic"]["bottlenecks"][0]
+        self.assertEqual((b["line"],b["plan"],b["hour"],b["direction"]),(0,0,14,0))
+        self.assertAlmostEqual(b["capacity"],135.)
+        self.assertAlmostEqual(b["extra"],57.17)
+    def test_overload_shared_allocation_keeps_all_groups(self):
+        d=self.model([[14,280,[[0,0,2],[1,0,2]]]],lines=2)
+        d["options"]=[[o for o in opts(20) if o["type"]=="mini"] for _ in range(2)]
+        r=solver.solve(d)
+        self.assertTrue(r["ok"],r)
+        self.assertTrue(r["fallback"]["overloaded"])
+        self.assertAlmostEqual(sum(r["allocations"][0][1]),280.)
+        self.assertAlmostEqual(sum(r["lineBoardings"]),280.)
+        self.assertAlmostEqual(r["fallback"]["diagnostic"]["totalExtra"],10.)
 if __name__=="__main__":
     unittest.main()

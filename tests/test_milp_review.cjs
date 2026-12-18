@@ -26,6 +26,11 @@ const p={valid:true,prior:{cost:290,buses:100},baseline:{served:36397},verified:
  buttons[1].onclick();assert.equal(await pending,true);assert.equal(doc.body.children.length,1);assert.equal(doc.activeElement,original);
  const rejected=review.ask(p,doc);doc.body.children.at(-1).querySelectorAll('button')[0].onclick();assert.equal(await rejected,false);
  const experimental=review.ask({...p,valid:false,overloaded:[{line:'17'}],loss:100},doc);const modal=doc.body.children.at(-1);assert.equal(modal.querySelectorAll('button')[1].textContent,'Zapisz wariant eksperymentalny');modal.listeners.keydown({key:'Escape',preventDefault(){},stopPropagation(){}});assert.equal(await experimental,false);
+ const shortage={...p,valid:false,overloaded:[{line:'C',peak:192.17,capacity:135,hour:14,extra:57.17}],solver:{fallback:{overloaded:true,diagnostic:{kind:'capacity'}}}};
+ assert(review.needsReview(shortage));const warning=review.summary(shortage);
+ assert.match(warning.title,/niedobór/);assert.match(warning.info,/zapotrzebowanie/);assert(warning.rows.some(([name,value])=>name.includes('Linia C')&&value.includes('57,17')));
+ const accepted=review.ask(shortage,doc);const accept=doc.body.children.at(-1).querySelectorAll('button')[1];
+ assert.equal(accept.textContent,'Zapisz plan z niedoborem');accept.onclick();assert.equal(await accepted,true);
  assert.equal(await review.ask({...p,solver:{optimal:true}},doc),true);
  assert(review.isCancelled(review.cancelled()));assert(!review.isCancelled(Error('błąd')));
  console.log('MILP review: no native confirmation, pending until explicit approval, costs, cancel and experimental warning OK');

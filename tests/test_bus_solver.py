@@ -64,12 +64,16 @@ class CorridorTest(unittest.TestCase):
         self.assertEqual(r["choices"], [1])
         self.assertAlmostEqual(r["linePeaks"][0], 30)
 
-    def test_infeasible_capacity_rejected(self):
+    def test_infeasible_capacity_returns_overloaded_plan(self):
         self.data["groups"] = [[8, 121, [[0, 0, 1]]]]
         r = solver.solve(self.data)
-        self.assertFalse(r["ok"])
-        self.assertEqual(r["diagnostic"]["kind"], "capacity")
-        bottleneck = r["diagnostic"]["bottlenecks"][0]
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(r["optimal"])
+        self.assertTrue(r["fallback"]["overloaded"])
+        self.assertEqual(r["choices"][0], 2)
+        self.assertEqual(r["lineBoardings"], [121., 0.])
+        self.assertEqual(r["fallback"]["diagnostic"]["kind"], "capacity")
+        bottleneck = r["fallback"]["diagnostic"]["bottlenecks"][0]
         self.assertEqual((bottleneck["line"], bottleneck["hour"], bottleneck["fromIndex"], bottleneck["toIndex"]), (0, 8, 0, 1))
         self.assertTrue(bottleneck["exclusive"])
         self.assertAlmostEqual(bottleneck["extra"], 1.)
@@ -79,8 +83,11 @@ class CorridorTest(unittest.TestCase):
     def test_shared_capacity_conflict_diagnosed(self):
         self.data["groups"] = [[8, 230, [[0, 0, 1], [1, 0, 1]]]]
         r = solver.solve(self.data)
-        self.assertFalse(r["ok"])
-        d = r["diagnostic"]
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["fallback"]["overloaded"])
+        self.assertAlmostEqual(sum(r["lineBoardings"]), 230.)
+        self.assertEqual(r["choices"], [2, 1])
+        d = r["fallback"]["diagnostic"]
         self.assertEqual(d["kind"], "capacity")
         self.assertTrue(d["optimal"])
         self.assertAlmostEqual(d["totalExtra"], 10.)
@@ -153,8 +160,11 @@ class PeriodTest(unittest.TestCase):
     def test_infeasible_and_original_mapping(self):
         self.d["groups"] = [[13,250,[[0,0,2]]]]
         r=solver.solve(self.d)
-        self.assertFalse(r["ok"])
-        b=r["diagnostic"]["bottlenecks"][0]
+        self.assertTrue(r["ok"],r)
+        self.assertTrue(r["fallback"]["overloaded"])
+        self.assertEqual(r["periodPeaks"],[[0.,250.]])
+        self.assertEqual(r["periodChoices"],[[0,2]])
+        b=r["fallback"]["diagnostic"]["bottlenecks"][0]
         self.assertEqual((b["line"],b["plan"],b["hour"]),(0,0,13))
     def test_automatic_fleet_limits_fastest_active_band(self):
         # Reproduce the old regression: a cheap 320-minute articulated

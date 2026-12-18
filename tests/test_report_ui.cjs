@@ -45,3 +45,11 @@ assert(failed.dialog.textContent.includes('08:00–09:00'));
 assert(failed.dialog.textContent.includes('Popyt bez alternatywy przekracza limit'));
 assert(descendants(failed.dialog,e=>e.tagName==='BUTTON'&&e.textContent==='Przystanek 1 → Przystanek 2').length===1);
 console.log('report UI: capacity diagnostic and segment link OK');
+
+// The scheduled fallback is a saved report, not a blocking diagnostic.
+report.optimizer={method:'fixed-demand-scheduled-v2',valid:false,solver:{fallback:{overloaded:true},groups:1,flexibleGroups:0},prior:{cost:10,buses:1},baseline:{served:192.17,boardings:192.17},verified:{cost:20,buses:2,served:192.17,boardings:192.17},overloaded:[{line:'14',peak:192.17,capacity:135,extra:57.17,hour:14,direction:0}],lineResults:[]};
+api.openNetworkReport();
+assert(document.body.textContent.includes('Linie wymagające wzmocnienia'));
+assert(document.body.textContent.includes('Plan z niedoborem'));
+assert(document.body.textContent.includes('Brakuje os./h/kier.'));
+console.log('report UI: saved scheduled overload and deficit breakdown OK');

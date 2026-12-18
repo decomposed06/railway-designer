@@ -155,6 +155,7 @@ def _solve(data, pairs=(), period_mode=False, schedule=None):
             group_columns.append((group_index, columns, demand))
             row(((c, 1.) for c in columns), demand, demand)
 
+    capacity_start = len(lo)  # all following rows are capacity constraints only
     fixed_peaks = [0.] * len(options)
     for (p, h, direction), positions in events.items():
         line = plan_lines[p]
@@ -246,39 +247,47 @@ def _solve(data, pairs=(), period_mode=False, schedule=None):
             return None, {"kind": "unavailable", "status": int(relaxed.status)}
         normalize(z)
         peaks, hot = depth_profile(z)
+        # Keep the LP allocation, including passengers above the permitted
+        # capacity. Choose real, allowed service plans: minimize remaining
+        # capacity shortfall first, then cost. Coupled bands and directional
+        # schedules still have to obey all their original service constraints.
+        if schedule:
+            if not recover_schedule(z, peaks):
+                return None, {"kind": "schedule", "bottlenecks": []}
+        else:
+            candidates = [[(max(0., peaks[i] - cap) if peaks[i] > cap + 1e-5 else 0.,
+                            obj[col], choice, col, cap)
+                           for choice, col, cap in choices]
+                          for i, choices in enumerate(choicevars)]
+            chosen = {}
+            for a, b, ordered in pairs:
+                combinations = [(x[0] + y[0], x[1] + y[1], x, y)
+                                for x in candidates[a] for y in candidates[b]
+                                if choice_types[a][x[2]] == choice_types[b][y[2]] and
+                                (not ordered or x[4] <= y[4] + 1e-6)]
+                if not combinations:
+                    return None, {"kind": "unavailable", "status": int(relaxed.status)}
+                _, _, chosen[a], chosen[b] = min(combinations)
+            for i, choices in enumerate(candidates):
+                _, _, _, col, cap = chosen.get(i, min(choices))
+                z[col] = 1.
+                z[capvars[i]] = cap
+        # Report shortfalls against the selected service, not an imaginary
+        # capacity. Independent maxima remain useful as a diagnostic bound.
         deficits = []
-        for i, cap in enumerate(np.asarray(upper)[capvars]):
+        for i, cap in enumerate(z[capvars]):
             if peaks[i] > cap + 1e-5 and hot[i]:
-                deficits.append({**hot[i], "maxCapacity": float(cap), "extra": float(peaks[i] - cap),
+                deficits.append({**hot[i], "capacity": float(cap),
+                                 "maxCapacity": float(upper[capvars[i]]),
+                                 "extra": float(peaks[i] - cap),
                                  "exclusive": bool(hot[i]["fixed"] > cap + 1e-5)})
         deficits.sort(key=lambda d: -d["extra"])
         diagnostic = {"kind": "capacity" if deficits else "feasibleAllocation",
-                      "optimal": relaxed.status == 0, "totalExtra": sum(d["extra"] for d in deficits),
+                      "optimal": relaxed.status == 0 and all(abs(d["capacity"] - d["maxCapacity"]) < 1e-5 for d in deficits),
+                      "totalExtra": sum(d["extra"] for d in deficits),
                       "bottlenecks": deficits}
-        if deficits:
-            return None, diagnostic
-        # The LP found a feasible allocation under maximum allowable capacity.
-        # Pick the cheapest service for each line that can carry those peaks.
-        # The result is checked against every original constraint below and is
-        # explicitly labelled a fallback, not an optimal MILP solution.
-        if schedule:
-            return (z, diagnostic) if recover_schedule(z, peaks) else (None, {"kind": "schedule", "bottlenecks": []})
-        feasible = [[(obj[col], choice, col, cap) for choice, col, cap in candidates
-                     if cap + 1e-5 >= peaks[i]] for i, candidates in enumerate(choicevars)]
-        if any(not f for f in feasible):
-            return None, {"kind": "unavailable", "status": int(relaxed.status)}
-        chosen = {}
-        for a, b, ordered in pairs:
-            combinations = [(x[0] + y[0], x, y) for x in feasible[a] for y in feasible[b]
-                            if choice_types[a][x[1]] == choice_types[b][y[1]] and
-                            (not ordered or x[3] <= y[3] + 1e-6)]
-            if not combinations:
-                return None, {"kind": "unavailable", "status": int(relaxed.status)}
-            _, chosen[a], chosen[b] = min(combinations)
-        for i, candidates in enumerate(feasible):
-            _, _, col, cap = chosen.get(i, min(candidates))
-            z[col] = 1.
-            z[capvars[i]] = cap
+        # Only the continuous relaxation can be optimal; the recovered
+        # discrete plan is not a certified optimum.
         return z, diagnostic
 
     result = milp(np.asarray(obj), integrality=np.asarray(integer),
@@ -295,7 +304,8 @@ def _solve(data, pairs=(), period_mode=False, schedule=None):
             else:
                 error = "Brak dopuszczalnego planu MILP (" + str(result.message) + ")"
             return {"ok": False, "error": error, "diagnostic": diagnostic}
-        fallback = {"reason": str(result.message), "diagnostic": diagnostic}
+        fallback = {"reason": str(result.message), "diagnostic": diagnostic,
+                    "overloaded": diagnostic["kind"] == "capacity"}
     else:
         x = result.x.copy()
         mask = np.asarray(integer, dtype=bool)
@@ -303,10 +313,14 @@ def _solve(data, pairs=(), period_mode=False, schedule=None):
         if exact_allocation:
             normalize(x)
     actual = matrix @ x
-    # Never label a time-limited incumbent feasible without checking it.
+    # An explicit capacity fallback may exceed capacity rows only. Bounds,
+    # integrality, service choices, group conservation and all other rows
+    # are still mandatory. Ordinary incumbents keep the full check.
+    checked = slice(0, capacity_start) if fallback and fallback["overloaded"] else slice(None)
     if (not np.isfinite(x).all() or np.any(x < np.asarray(lower) - 1e-6)
             or np.any(x > np.asarray(upper) + 1e-6)
-            or np.any(actual < lb - 1e-5) or np.any(actual > ub + 1e-5)):
+            or np.any(np.abs(x[np.asarray(integer, dtype=bool)] - np.rint(x[np.asarray(integer, dtype=bool)])) > 1e-6)
+            or np.any(actual[checked] < lb[checked] - 1e-5) or np.any(actual[checked] > ub[checked] + 1e-5)):
         if fallback is not None:
             return {"ok": False, "error": "Solver nie zwrócił planu spełniającego ograniczenia",
                     "diagnostic": {"kind": "numerical", "details": fallback["diagnostic"]}}
@@ -432,26 +446,33 @@ def scheduled_variables(layout, variable, row):
         return result
 
     def recover(z, peaks):
-        # LP fallback: select cheapest feasible service independently for each
-        # line from the fixed, relaxed passenger allocation; full matrix check follows.
+        # Recover an allowed schedule even where the fixed allocation exceeds
+        # capacity. Rank by summed directional/hourly shortfall, then cost.
+        # All service rows will be checked against the original matrix.
         for l, records in enumerate(models):
-            need = [max((peaks[k] for k, h, d in by_line[l] if periods[l][h] == b), default=0.) for b in (0, 1)]
             candidates = []
+            def candidate(cost, active, caps):
+                shortage = sum(max(0., peaks[k] - c) for k, c in caps if peaks[k] > c + 1e-5)
+                candidates.append((shortage, cost, active, caps))
+
             for _, reg, sparse, regular, cap, trip_cost, trips in records:
                 for a in regular[0]:
                     for b in regular[1]:
-                        if a[1]+1e-5 >= need[0] and b[1]+1e-5 >= need[1] and (
-                                not (0 in periods[l] and 1 in periods[l]) or a[1] <= b[1]+1e-6):
-                            candidates.append((a[2]+b[2], [reg, a[3], b[3]],
-                                               [(k, (a, b)[periods[l][h]][1]) for k, h, d in by_line[l]]))
-                selected = [k for k in trips if peaks[k] > 1e-5]
-                if all(peaks[k] <= cap+1e-5 for k in selected) and all(
-                        sum(trips[k][2] == d for k in selected) <= MAX_SINGLE for d in range(dirs[l])):
-                    candidates.append((len(selected)*trip_cost, [sparse]+[trips[k][0] for k in selected],
-                                       [(k, cap if k in selected else 0.) for k in trips]))
+                        if not (0 in periods[l] and 1 in periods[l]) or a[1] <= b[1]+1e-6:
+                            candidate(a[2]+b[2], [reg, a[3], b[3]],
+                                      [(k, (a, b)[periods[l][h]][1]) for k, h, d in by_line[l]])
+                # A single departure reduces the remaining shortfall by up
+                # to one vehicle capacity. Respect the per-direction limit.
+                selected = set()
+                for d in range(dirs[l]):
+                    possible = [k for k in trips if trips[k][2] == d and peaks[k] > 1e-5]
+                    possible.sort(key=lambda k: (-min(peaks[k], cap), trips[k][1]))
+                    selected.update(possible[:MAX_SINGLE])
+                candidate(len(selected)*trip_cost, [sparse]+[trips[k][0] for k in sorted(selected)],
+                          [(k, cap if k in selected else 0.) for k in trips])
             if not candidates:
                 return False
-            _, active, caps = min(candidates, key=lambda a: a[0])
+            _, _, active, caps = min(candidates, key=lambda a: a[:2])
             z[active] = 1.
             for k, c in caps:
                 z[cv[k]] = c

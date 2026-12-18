@@ -43,10 +43,16 @@ powyżej maksymalnych dozwolonych wariantów. Raport diagnozy pokazuje godzinę,
 kierunek, odcinek, pojemność wymaganą i dopuszczalną, oraz czy popyt wyłączny
 sam przekracza limit. Niedobory na wspólnych odcinkach są jednym z możliwych
 rozdziałów, nie liczbą nieobsłużonych pasażerów. Przy braku dowodu optimum
-diagnoza jest przykładowa. Nie zapisuje się przeciążonego planu. Jeśli model
-ciągły znajduje rozdział bez niedoborów, dobiera się warianty taboru i sprawdza
-pełną macierz ograniczeń MILP; taki plan awaryjny wymaga potwierdzenia zapisu
-i nie jest oznaczany jako optimum. Model wejściowy z diagnozą można pobrać
+diagnoza jest przykładowa. Także przy niedoborze model dobiera rzeczywiste
+dopuszczalne warianty taboru i taktów, minimalizując niedobór w odzyskanym
+rozdziale, a następnie koszt. Sprawdza pełny bilans grup i wszystkie
+ograniczenia usługowe; wyłącznie ograniczenia pojemności mogą zostać jawnie
+niespełnione. Wynik zawiera `fallback.overloaded: true`, niedobory względem
+wybranej oferty i pełne napełnienia. Nie jest oznaczany jako optimum MILP.
+Tak przeciążony plan można zapisać po potwierdzeniu użytkownika; jego
+popyt nie oznacza liczby pasażerów, których da się faktycznie przewieźć.
+Jeśli model ciągły znajduje rozdział bez niedoborów, dopuszczalny plan
+awaryjny również wymaga potwierdzenia zapisu. Model wejściowy z diagnozą można pobrać
 z profilera ostatniej próby.
 
 ## Zmienny takt (max/min)
@@ -115,6 +121,8 @@ karty przeglądarki nie oznacza odrzucenia. Dopiero „Zapisz” uruchamia zapis
 sieci. „Zachowaj poprzedni plan” lub Escape świadomie kończą operację bez
 zmiany częstotliwości. Nie jest to błąd solvera.
 
-W modelu stałego popytu niespełnienie ograniczeń pojemności lub bilansu
-nadal blokuje zapis przed pokazaniem tego okna. Nie zmieniono limitu czasu
-solverów ani kryteriów weryfikacji.
+W modelu stałego popytu jawny wariant awaryjny z niedoborem przechodzi
+do okna „Zapisz plan z niedoborem”. Niespójny bilans popytu, błędne
+napełnienia lub naruszenie innych ograniczeń nadal blokują zapis.
+Plan nie jest traktowany jako pojemnościowo poprawny. Nie zmieniono
+limitów czasu solverów.
