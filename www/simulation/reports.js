@@ -224,6 +224,24 @@ function openNetworkReport(){
  overview.append(rptEl('p',current.assignment||'Brak aktualnego zapisanego wyniku przypisania podróży. Przelicz sieć, aby odświeżyć potoki.'),rptEl('p',gapInfo.textContent,'rpt-muted'),rptEl('p','Wsiadania obejmują przesiadki. Liczba przystanków uwzględnia rzeczywiste lokalizacje obu kierunków; starsze raporty mogły liczyć tylko kierunek A → B.','rpt-muted'));
  if(['joint-leg-milp-v1','fixed-demand-milp-v2','fixed-demand-periods-v1','fixed-demand-scheduled-v2'].includes(current.optimizer?.method)){
   const opt=current.optimizer,sec=win.section('Optymalizacja korytarzowa (MILP)'),sol=opt.solver,frozen=opt.method!=='joint-leg-milp-v1',capacityFallback=sol.fallback?.overloaded===true;
+  if(opt.rejected){
+   const f=opt.failure||{},signed=n=>Number.isFinite(n)?(n>=0?'+':'')+n.toFixed(3):'nie ustalono';
+   sec.append(rptEl('p','Przypisanie zakończone. Optymalizacja taboru nieudana. Odrzucono plan MILP; zapisano popyt bazowy i poprzedni plan taborowy. Potoki nie stanowią gwarancji przewozu wszystkich osób.','rpt-issue'));
+   sec.append(rptEl('p','Przyczyna: '+(f.reason||'brak szczegółów')));
+   rptSimple(sec,['Wskaźnik','Baza','Odrzucony plan','Różnica (plan − baza)'],[
+    ['Podróże',rptNum(opt.baseline.served),rptNum(f.candidate?.served),signed(f.deltaServed)],
+    ['Wsiadania',rptNum(opt.baseline.boardings),rptNum(f.candidate?.boardings),signed(f.deltaBoardings)]
+   ]);
+   if(f.accounting){const a=f.accounting;sec.append(rptEl('p',a.message+' · '+(a.line!=null?'linia '+(a.lineName??current.rows[a.line]?.name??a.line)+' · ':'')+'oczekiwano '+a.expected+' · odtworzono '+a.actual+' · różnica '+signed(a.delta)));}
+   const shortages=f.overloaded?.length?f.overloaded:(f.diagnostic?.bottlenecks||[]).map(b=>({line:current.rows[b.line]?.name??String(b.line),hour:b.hour,direction:b.direction,peak:b.needed,capacity:b.maxCapacity,extra:b.extra}));
+   if(shortages.length){
+    sec.append(rptEl('h3','Niedobór pojemności w odrzuconym planie'));
+    rptTable(sec,[C('Linia',r=>r.line,r=>rptLineLink(win,r.line,true)),C('Godzina',r=>r.hour,r=>rptHour(r.hour)),C('Kierunek',r=>r.direction==null?'—':r.direction===0?'A → B':'B → A'),C('Popyt os./h/kier.',r=>r.peak),C('Oferta os./h/kier.',r=>r.capacity),C('Brakuje os./h/kier.',r=>r.extra??Math.max(0,r.peak-r.capacity))],shortages,{sort:5,desc:true});
+   }
+   sec.append(rptEl('p','Brak pełnego odtworzenia może uniemożliwić obliczenie różnicy globalnej. Powyżej pokazano dostępne dane zamiast zakładać różnicę równą zero.','rpt-muted'));
+   sec.append(rptEl('h3','Zachowany plan – stan po przeliczeniu'));
+   rptKpis(sec,[['Przypisane podróże',rptNum(opt.verified.served)],['Wsiadania',rptNum(opt.verified.boardings)],['Pojazdy',rptNum(opt.verified.buses)],['Linie powyżej docelowego napełnienia',rptNum(opt.overloaded?.length)]]);
+  }else{
   sec.append(rptEl('p',opt.valid?(frozen?'Kontrola bilansu i pojemności OK — stały popyt, bez ponownego wyboru tras.':'Weryfikacja OK — brak przeciążonych linii i spadku sumy obsługiwanych podróży.'):capacityFallback?'UWAGA: zapisano wariant z niedoborem pojemności. Potoki są popytem, a nie gwarantowaną liczbą przewiezionych osób.':'UWAGA: wariant eksperymentalny nie przeszedł weryfikacji.','rpt-issue'));
   rptKpis(sec,[['Przypisania całej sieci',rptNum(opt.assignmentPasses)],['Grupy relacji',rptNum(sol.groups)],['Grupy ze wspólnymi liniami',rptNum(sol.flexibleGroups)],['Status solvera',sol.optimal?'Optimum (tolerancja 1%)':capacityFallback?'Plan z niedoborem':sol.fallback?'Plan awaryjny (nieoptymalny)':'Dopuszczalny plan'],['Koszt względny przed',rptNum(opt.prior.cost)],['Koszt względny po',rptNum(opt.verified.cost)]]);
   rptSimple(sec,['Wskaźnik','Przed zmianą','Weryfikacja','Zmiana'],[
@@ -232,13 +250,16 @@ function openNetworkReport(){
    ['Wsiadania (baza 30 min)',rptNum(opt.baseline.boardings),rptNum(opt.verified.boardings),rptDeltaText(opt.verified.boardings,opt.baseline.boardings)]
   ]);
   sec.append(rptEl('p',frozen?'Jedno przypisanie bazowe. MILP rozdziela całe nogi podróży między dopuszczalne linie o tych samych przystankach. Napełnienia i wejścia odtworzono z rozdziału i niezależnie sprawdzono jego ograniczenia. Nie sprawdza to rzeczywistego czasu oczekiwania ani możliwości przesiadek w rozkładzie minutowym. Koszt jest wskaźnikiem pracy taboru, nie wynikiem finansowym w PLN.':'Model zachowuje całe relacje między tymi samymi przystankami i godziny wsiadania z bazowego przypisania. Weryfikacja ponownie wybiera trasy; różnice nie są automatycznie korygowane. Koszt jest względnym wskaźnikiem pracy taboru, nie wynikiem finansowym w PLN.','rpt-muted'));
+  }
   if(opt.overloaded?.length){
-   sec.append(rptEl('h3','Linie wymagające wzmocnienia'));
+   sec.append(rptEl('h3',opt.rejected?'Linie wymagające wzmocnienia w zachowanym planie':'Linie wymagające wzmocnienia'));
    rptTable(sec,[C('Linia',r=>r.line,r=>rptLineLink(win,r.line,true)),C('Godzina',r=>r.hour,r=>rptHour(r.hour)),C('Kierunek',r=>r.direction==null?'—':r.direction===0?'A → B':'B → A'),C('Popyt os./h/kier.',r=>r.peak),C('Oferta os./h/kier.',r=>r.capacity),C('Brakuje os./h/kier.',r=>r.extra??Math.max(0,r.peak-r.capacity))],opt.overloaded,{sort:5,desc:true});
    sec.append(rptEl('p','Najgorsze wykorzystanie pojemności dla każdej linii; niedobór nie jest liczbą nieprzewiezionych podróży w całej dobie. Szczegóły odcinków są w raporcie pojemności i analizie linii.','rpt-muted'));
   }
+  if(!opt.rejected){
   const detail=(opt.lineResults||[]).map(r=>({...r,over:r.overloaded??r.verifiedPeak>r.capacity+1e-5,diff:r.verifiedPeak-r.modelPeak}));
   rptTable(sec,[C('Linia',F,lineMap),C('Plan: wsiadania',r=>r.modelBoarding),C(frozen?'Odtworzone wsiadania':'Weryfikacja: wsiadania',r=>r.verifiedBoarding),C('Plan: szczyt os./h',r=>r.modelPeak),C(frozen?'Odtworzony szczyt os./h':'Weryfikacja: szczyt os./h',r=>r.verifiedPeak),C('Limit os./h (największe wykorzystanie)',r=>r.capacity),C('Takt max/min',r=>r.frequency??'—'),C('Różnica szczytu',r=>r.diff),C('Ocena',r=>r.over?'Przeciążenie':'OK')],detail,{sort:6,desc:true,search:'Numer linii',searchBy:r=>[r.name],filters:[['all','Wszystkie'],['over','Przeciążone']],match:(r,v)=>v==='all'||r.over});
+  }
  }
  const charts=win.section('Wykresy porównawcze'),chartDetails=rptEl('details'),grid=rptEl('div',null,'rpt-chart-grid');chartDetails.append(rptEl('summary','Rozwiń wykresy'),grid);charts.append(chartDetails);
  const ranked=rows.filter(r=>r.boarding!=null).sort((a,b)=>b.boarding-a.boarding).slice(0,12);
