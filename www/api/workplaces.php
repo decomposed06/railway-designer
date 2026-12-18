@@ -43,5 +43,12 @@ if(array_key_exists('students',$x)){
  if($n!==null&&$total>$n)fail(400,'Suma rejonów przekracza liczbę uczniów');
  $over[$x['id']]['students']=$n;$over[$x['id']]['studentOrigins']=$orig;
 }
+if(array_key_exists('children',$x)){
+ $n=$x['children'];$orig=$x['childOrigins']??[];
+ if(($n!==null&&(!is_int($n)||$n<0||$n>100000))||!is_array($orig)||count($orig)>200)fail(400,'Nieprawidłowa liczba dzieci lub rejonów');
+ $total=0;foreach($orig as $o){if(!is_array($o)||!is_numeric($o['lat']??null)||!is_numeric($o['lon']??null)||!is_numeric($o['radius']??null)||abs($o['lat'])>90||abs($o['lon'])>180||$o['radius']<=0||$o['radius']>100||!is_int($o['count']??null)||$o['count']<0||$o['count']>100000)fail(400,'Nieprawidłowy rejon dzieci');$total+=$o['count'];}
+ if($n!==null&&$total>$n)fail(400,'Suma rejonów przekracza liczbę dzieci');
+ $over[$x['id']]['children']=$n;$over[$x['id']]['childOrigins']=$orig;
+}
 $tmp=tempnam($d,'override-');if(!$tmp||file_put_contents($tmp,json_encode($over,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE))===false||!rename($tmp,$p))fail(500,'Nie udało się zapisać');
 flock($lock,LOCK_UN);fclose($lock);echo json_encode(['ok'=>true,'properties'=>$over[$x['id']]]);

@@ -1,7 +1,7 @@
 /* Reporting module. The simulator lives in an async IIFE, so dependencies
    are injected explicitly rather than assumed to be global. Mutable network
    state is obtained through getters at the time the report is opened. */
-function createSimulationReports({currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key,map,L,getLines,getReports,getOccupancy,cycleKm,getMissedSnapshot}){
+function createSimulationReports({currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,kindergartenReport=()=>[],gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key,map,L,getLines,getReports,getOccupancy,cycleKm,getMissedSnapshot}){
 
 const rptLabels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',tourism:'Turystyka i kultura'};
 const rptColors=['#2563eb','#0f766e','#c2410c','#7c3aed','#be123c','#475569'];
@@ -266,7 +266,10 @@ function openNetworkReport(){
  const workplaces=win.section('Zakłady pracy'),jInfo=rptEl('p','Wczytywanie danych…','rpt-muted');workplaces.append(jInfo);let workplaceCoverage=null;
  const jobsTable=rptTable(workplaces,[C('Zakład',r=>r.name,r=>rptPoint(win,r.p,r.name,r.status)),C('Pracownicy',r=>r.employees),C('Przypisani',r=>r.assigned),C('Podróże pracy/dobę',r=>r.trips),C('Potencjał KZ/dobę',r=>r.potential),C('Udział KZ (%)',r=>r.transitShare==null?null:Math.round(r.transitShare*10)/10),C('Szczyt do pracy (os./h)',r=>r.peakIn==null?null:Math.round(r.peakIn)),C('Szczyt z pracy (os./h)',r=>r.peakOut==null?null:Math.round(r.peakOut)),C('Przystanek (m)',r=>r.nearest),C('Zasięg (m)',r=>r.radius),C('Linie',r=>r.lines.join(', '),r=>rptLineLinks(win,r.lines)),C('Takt min',r=>r.bestInterval),C('Status',r=>r.status)],[],{sort:1,desc:true,search:'Nazwa zakładu',searchBy:r=>[r.name],filters:[['poor','Brak obsługi lub rzadkie kursy'],['all','Wszystkie'],['none','Bez przystanku'],['rare','Rzadkie kursy']],match:(r,v)=>v==='all'||v==='poor'&&r.status!=='Przystanek dostępny'||v==='none'&&!r.lines.length||v==='rare'&&r.status==='Rzadkie kursy'});
  workplaceCoverageReport().then(data=>{workplaceCoverage=data;const missing=data.filter(j=>!j.lines.length);jInfo.textContent='Zakłady: '+data.length+' · bez przystanku: '+missing.length+' · pracownicy bez przystanku: '+rptNum(missing.reduce((n,j)=>n+j.employees,0))+' · odległości w linii prostej; potencjał KZ przed stratami dojścia, nie napełnienie autobusów.';jobsTable.setRows(data)}).catch(e=>{jInfo.textContent='Błąd: '+e.message});
- win.actions.prepend(rptButton('Eksport JSON',()=>rptDownload('raport-sieci.json',JSON.stringify({current,previous:old,workplaceCoverage,removal,settlementPopulation,decisionReport})),'rpt-secondary'));
+ const preschoolSection=win.section('Przedszkola'),preschools=kindergartenReport();
+ preschoolSection.append(rptEl('p',preschools.length?'Przyjazdy 07–08, powroty 14–17. Podróże obejmują dzieci z opiekunami, bez podróży pracowników. Potencjał KZ przed stratami dojścia.':'Brak danych przedszkoli – wygeneruj potoki w nowym modelu.','rpt-muted'));
+ rptTable(preschoolSection,[C('Przedszkole',r=>r.name,r=>rptPoint(win,r.p,r.name)),C('Dzieci zadeklarowane',r=>r.children),C('Dzieci przypisane',r=>r.assigned),C('Pracownicy',r=>r.workers),C('Podróże dzieci z opiekunami/dobę',r=>r.trips),C('Potencjał KZ/dobę',r=>r.potential),C('KZ rano os./h',r=>r.peakIn),C('KZ powrót – maks. os./h',r=>r.peakOut)],preschools,{sort:5,desc:true,search:'Nazwa przedszkola',searchBy:r=>[r.name]});
+ win.actions.prepend(rptButton('Eksport JSON',()=>rptDownload('raport-sieci.json',JSON.stringify({current,previous:old,workplaceCoverage,preschools,removal,settlementPopulation,decisionReport})),'rpt-secondary'));
 }
 function showReportLine(line,parent=null){
  const d=line.diag||lineDiagnostics.get(line);if(!d||!Array.isArray(d.hours)||!Array.isArray(d.od)||!Array.isArray(d.jobs)){alert('Przelicz zapotrzebowanie całej sieci, aby uzyskać analizę tej linii.');return}

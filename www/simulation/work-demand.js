@@ -2,7 +2,7 @@
    share determined by residence (not residential density at the factory). */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.workDemandModel=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const VERSION=2;
+ const VERSION=3;
  function parseConfig(shiftsText,countsText,shareText,employees){
   const shifts=String(shiftsText).split(',').map(s=>s.trim());
   if(!shifts.length||shifts.length>24||new Set(shifts).size!==shifts.length||shifts.some(s=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(s)))throw Error('Podaj różne godziny zmian (HH:MM, oddzielone przecinkami).');
