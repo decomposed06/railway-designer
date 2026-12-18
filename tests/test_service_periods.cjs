@@ -19,3 +19,15 @@ assert.equal(m.fleetAllowed('articulated',640,m.automaticFleet({vehicleMode:'art
 assert.equal(m.fleetAllowed('articulated',0),true);
 assert.equal(m.fleetAllowed('articulated',m.limits({servicePlan:{version:1,intervals:[640,15],hours:mask}}).min),true);
 console.log('service periods: masks, labels, peak fleet, operating cost, hourly capacity OK');
+const sparse={interval:120,servicePlan:{version:2,mode:'sparse',departures:[[7,15],[16]]},diag:{hours:Array.from({length:24},(_,h)=>[h===7?20:h===15?14:0,h===16?19:0])}};
+assert.equal(m.valid(sparse.servicePlan),true);
+assert.equal(m.label(sparse),'2/1 kursy/dobę');
+assert.match(m.departureLabel(sparse),/07:00, 15:00.*16:00/);
+assert.equal(m.capacity(sparse,7,22.5,0),22.5);
+assert.equal(m.capacity(sparse,7,22.5,1),0);
+assert.equal(m.worst(sparse,22.5).overloaded,false);
+sparse.diag.hours[7][1]=1;assert.equal(m.worst(sparse,22.5).overloaded,true);
+assert.equal(m.vehicleKm(sparse,20,18,[9,11]),29);
+assert.equal(m.courses(sparse),3);
+assert.equal(m.fleet(sparse,100),1);
+assert.equal(m.valid({version:2,mode:'sparse',departures:[[7,7],[15]]}),false);

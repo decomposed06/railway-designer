@@ -60,7 +60,8 @@
   let b=[90,180,-90,-180];const visit=v=>{if(!Array.isArray(v))return;if(typeof v[0]==='number'&&typeof v[1]==='number'){b=[Math.min(b[0],v[1]),Math.min(b[1],v[0]),Math.max(b[2],v[1]),Math.max(b[3],v[0])]}else for(const x of v)visit(x)};
   visit(f.geometry?.coordinates);return b;
  }
- function work(l,periods,cycleKm,directions){
+ function work(l,periods,cycleKm,directions,lengths=null){
+  if(periods.sparse?.(l.servicePlan)){const courses=periods.courses(l),vehicleKm=periods.vehicleKm(l,cycleKm,18,lengths);return {cycles:courses/directions,courses,meanKm:courses?vehicleKm/courses:null,vehicleKm}}
   const estimatedCycles=periods.valid(l.servicePlan)?sum(Array.from({length:24},(_,h)=>periods.at(l,h)),i=>i>0?60/i:0):l.interval>0?18*60/l.interval:0;
   return {cycles:estimatedCycles,courses:estimatedCycles*directions,meanKm:directions?cycleKm/directions:null,vehicleKm:estimatedCycles*cycleKm};
  }
@@ -78,10 +79,10 @@
   for(let i=0;i<=4;i++){const v=max*i/4,y=base-v*scale;svg+='<path d="M37 '+y+'H678" stroke="#dbe2e8" stroke-width=".7"/><text x="34" y="'+(y+3)+'" text-anchor="end">'+esc(fmt(v,0))+'</text>'}
   for(let h=0;h<24;h++){const x=X+h*step;
    for(let d=0;d<2;d++)if(valid(hours[h]?.[d])){const z=Math.max(0,Number(hours[h][d]))*scale;svg+='<rect x="'+(x+d*8)+'" y="'+(base-z)+'" width="7" height="'+z+'" fill="'+(d?'#16867d':'#315c87')+'"/>'}
-   if(valid(cap[h])){const y=base-Math.max(0,Number(cap[h]))*scale;svg+='<path d="M'+(x-1)+' '+y+'h18" stroke="#bb6a22" stroke-width="1.7"/>'}
-   svg+='<text x="'+(x+7)+'" y="139" text-anchor="middle">'+String(h).padStart(2,'0')+'</text><text x="'+(x+7)+'" y="154" text-anchor="middle" font-weight="700">'+esc(tact[h]>0?fmt(tact[h]):tact[h]===0?'—':'?')+'</text>';
+   for(let d=0;d<2;d++){const c=l.hourCaps?.[h]?.[d]??cap[h];if(valid(c)){const y=base-Math.max(0,Number(c))*scale;svg+='<path d="M'+(x+d*8)+' '+y+'h7" stroke="#bb6a22" stroke-width="1.7"/>'}}
+   svg+='<text x="'+(x+7)+'" y="139" text-anchor="middle">'+String(h).padStart(2,'0')+'</text><text x="'+(x+7)+'" y="154" text-anchor="middle" font-weight="700">'+esc(l.sparse?(l.departures||[]).map((ds,d)=>ds.includes(h)?(d?'BA':'AB'):'').filter(Boolean).join('/')||'—':tact[h]>0?fmt(tact[h]):tact[h]===0?'—':'?')+'</text>';
   }svg+='</g></svg>';
-  return '<div class="legend"><i style="background:#315c87"></i>A → B <i style="background:#16867d"></i>B → A <i style="background:#bb6a22"></i>Limit pojemności</div>'+svg+note('Górny wykres: największy potok na odcinku w danej godzinie (os./h/kier.). Dolny wiersz: takt [min]; — oznacza brak kursów.'+(!has?' Brak danych o obciążeniu.':'')+(l.legacy?' Stały takt modelowy nie określa godzin rozpoczęcia i zakończenia kursów.':'')); 
+  return '<div class="legend"><i style="background:#315c87"></i>A → B <i style="background:#16867d"></i>B → A <i style="background:#bb6a22"></i>Limit pojemności</div>'+svg+note('Górny wykres: największy potok na odcinku w danej godzinie (os./h/kier.). Dolny wiersz: takt [min] lub AB/BA dla pojedynczych kursów; — oznacza brak kursów.'+(!has?' Brak danych o obciążeniu.':'')+(l.sparse?' '+l.departureLabel+' (godziny modelowe, nie gotowy rozkład).':'')+(l.legacy?' Stały takt modelowy nie określa godzin rozpoczęcia i zakończenia kursów.':'')); 
  }
  function segmentTable(rows,max){
   return '<table class="segments"><thead><tr><th>Lp.</th><th>Przystanek</th><th>Wsiada / wysiada<br>na dobę</th><th>Potok na następnym odcinku<br>os./h</th><th>Na kurs</th></tr></thead><tbody>'+rows.map(r=>'<tr><td>'+esc(r.n)+'</td><td>'+esc(r.name)+'</td><td>'+esc(r.counts?fmt(r.counts[0],0)+' / '+fmt(r.counts[1],0):'—')+'</td><td>'+(valid(r.load)?'<div class="segbar"><i style="width:'+Math.min(100,100*r.load/Math.max(1,max))+'%"></i><b>'+esc(fmt(r.load,0))+'</b></div>':'—')+'</td><td>'+esc(fmt(r.perCourse))+'</td></tr>').join('')+'</tbody></table>';
@@ -150,7 +151,7 @@
   const groups=new Map();for(const l of lines){const k=l.vehicle||'Nieokreślony',v=groups.get(k)||{type:k,courses:0,vehicleKm:0,buses:0,lines:0};v.lines++;v.courses+=l.work?.courses||0;v.vehicleKm+=l.work?.vehicleKm||0;v.buses+=l.buses||0;groups.set(k,v)}
   const all=[...groups.values()],courses=sum(all,r=>r.courses),vkm=sum(all,r=>r.vehicleKm);
   add('Praca przewozowa','Bilans pracy przewozowej',subtitle('Szacunek liczby kursów i wozokilometrów w dniu roboczym.')+kpis([['Kursy / dobę',fmt(courses,1)],['Wozokilometry / dobę',fmt(vkm,0)],['Pojazdy w ruchu',fmt(sum(all,r=>r.buses),0)]])+t(['Typ taboru','Linie','Pojazdy','Kursy / dobę','Wozokm / dobę'],[...all,{type:'Łącznie',lines:lines.length,buses:sum(all,r=>r.buses),courses,vehicleKm:vkm}].map(r=>[r.type,fmt(r.lines,0),fmt(r.buses,0),fmt(r.courses),fmt(r.vehicleKm,0)]),'wide-first')+
-    '<h2>Metoda obliczeń</h2>'+note('Dla zmiennego taktu: suma 60 / takt w każdej aktywnej godzinie × liczba kierunków. Dla starszego stałego modelu przyjęto te same 18 godzin pracy co w istniejącym raporcie. Wozokilometry = suma liczby kursów × długość trasy w każdym kierunku; w tabeli liniowej użyto średniej długości kursu. Dopuszczono wartości ułamkowe, bo nie ma rozkładu minutowego. Nie obejmuje dojazdów technicznych, zjazdów, rezerw ani kosztów finansowych.'));
+    '<h2>Metoda obliczeń</h2>'+note('Dla pojedynczych kursów: ich rzeczywista liczba w każdym kierunku. Dla zmiennego taktu: suma 60 / takt w każdej aktywnej godzinie × liczba kierunków. Dla starszego stałego modelu przyjęto te same 18 godzin pracy co w istniejącym raporcie. Wozokilometry = suma liczby kursów × długość trasy w każdym kierunku; w tabeli liniowej użyto średniej długości kursu. Dopuszczono wartości ułamkowe, bo nie ma rozkładu minutowego. Nie obejmuje dojazdów technicznych, zjazdów, rezerw ani kosztów finansowych.'));
   for(const [i,rows] of chunk(lines,24).entries())add('Praca przewozowa','Praca przewozowa według linii'+(i?' · cd.':''),t(['Linia','Tabor','Kursy/dobę','Śr. km/kurs','Wozokm/dobę','Pojazdy'],rows.map(l=>[l.name,l.vehicle,fmt(l.work?.courses),fmt(l.work?.meanKm,2),fmt(l.work?.vehicleKm,0),fmt(l.buses,0)])),'',i===0);
   const gaps=data.gaps||[];
   add('Ocena sieci','Dostępność i zalecenia',kpis([['Przeciążone linie',fmt(totals.overloaded,0)],['Linie bez wsiadań',fmt(totals.zero,0)],['Nieobsługiwane podróże',fmt(data.unserved,0)]])+
@@ -163,7 +164,7 @@
     '<div class="split"><div><h3>Cele podróży</h3>'+(l.purposes?.length?t(['Cel','Wsiadania/dobę'],l.purposes.slice(0,8).map(([k,n])=>[purpose[k]||k,fmt(n,0)])):note('Brak danych.'))+'</div><div><h3>Największe generatory / komórki</h3>'+(l.generators?.length?t(['Cel / komórka','Wsiadania/dobę'],l.generators.slice(0,6).map(r=>[r.name.length>150?r.name.slice(0,147)+'…':r.name,fmt(r.n,0)])):note('Brak zapisanych powiązań.'))+'</div></div>'+
     note('Generatory: dopasowanie komórek modelu do nazw obiektów. Dla pracy użyto zapisanych komórek miejsc pracy, dla pozostałych celów największych zapisanych relacji OD. Nie jest to dokładne przypisanie do pojedynczego obiektu.'), '',true);
    for(const d of l.directions){
-    const rows=d.stops.map((s,i)=>({...s,load:d.profile?.[i]?.n??null,perCourse:valid(d.profile?.[i]?.n)&&l.tacts?.[d.peakHour]>0?d.profile[i].n*l.tacts[d.peakHour]/60:null})),max=Math.max(1,...rows.map(x=>x.load||0));
+    const rows=d.stops.map((s,i)=>({...s,load:d.profile?.[i]?.n??null,perCourse:valid(d.profile?.[i]?.n)&&(l.sparse?l.departures?.[d.dir]?.includes(d.peakHour):l.tacts?.[d.peakHour]>0)?d.profile[i].n*(l.sparse?1:l.tacts[d.peakHour]/60):null})),max=Math.max(1,...rows.map(x=>x.load||0));
     for(const [i,part] of chunk(rows,18).entries())add('Karty linii','Linia '+l.name+' · '+(d.dir?'B → A':'A → B')+(i?' · cd.':''),subtitle(d.label||l.relation)+note(valid(d.peakHour)?'Profil odcinkowy w godzinie szczytu tego kierunku: '+hRange(d.peakHour)+' · wykres ma wspólną skalę dla kierunku.':'Brak danych odcinkowych; wykaz rzeczywistej kolejności przystanków.')+segmentTable(part,max)+note('Ostatni przystanek nie ma odcinka wyjazdowego. Liczby na kurs są szacunkiem przy równym takcie.'),'',false);
    }
   }

@@ -16,13 +16,13 @@ MAX_ALTERNATIVES = 500_000
 MAX_NNZ = 7_000_000
 
 
-def _solve(data, pairs=(), period_mode=False):
+def _solve(data, pairs=(), period_mode=False, schedule=None):
     import numpy as np
     from scipy.optimize import Bounds, LinearConstraint, milp
     from scipy.sparse import coo_matrix
 
     plans, groups, options = (data[k] for k in ("plans", "groups", "options"))
-    if not (1 <= len(options) <= (1000 if period_mode else 500) and 1 <= len(plans) <= (3000 if period_mode else 1500) and len(groups) <= MAX_GROUPS):
+    if not (1 <= len(options) <= (24000 if schedule else 1000 if period_mode else 500) and 1 <= len(plans) <= (72000 if schedule else 3000 if period_mode else 1500) and len(groups) <= MAX_GROUPS):
         raise ValueError("Przekroczony limit wielkości modelu")
     # Variables are nonnegative. Binary service choices and one continuous
     # capacity variable per line, followed by one continuous flow per alternative.
@@ -62,40 +62,43 @@ def _solve(data, pairs=(), period_mode=False):
 
     capvars, choicevars = [], []
     choice_types = []
-    for line in options:
-        if not 1 <= len(line) <= 100:
-            raise ValueError("Nieprawidłowe warianty taboru")
-        types = [o.get("type") for o in line] if period_mode else [None] * len(line)
-        if period_mode and any(t not in ("mini", "solo", "articulated") for t in types):
-            raise ValueError("Nieprawidłowy typ taboru")
-        def value(v, bound):
-            if period_mode and type(v) in (int, float) and v == 0:
-                return 0.
-            return positive(v, bound)
-        candidates = [(value(o["capacity"], 100000), value(o["cost"], 1e9), i)
-                      for i, o in enumerate(line)]
-        retained = []
-        # With one vehicle type for the whole line, only prune within a type.
-        best_cost = {}
-        for cap, cost, i in sorted(candidates, key=lambda x: (-x[0], x[1], x[2])):
-            t = types[i]
-            if cost < best_cost.get(t, math.inf):
-                retained.append((cap, cost, i))
-                best_cost[t] = cost
-        cv = variable(ub=max(c[0] for c in candidates))
-        capvars.append(cv)
-        x = [(i, variable(cost, 1., True), cap) for cap, cost, i in retained]
-        choicevars.append(x)
-        choice_types.append(types)
-        row(((col, 1.) for _, col, _ in x), 1., 1.)
-        row([(cv, 1.)] + [(col, -cap) for _, col, cap in x], 0., 0.)
+    if schedule:
+        capvars, read_schedule, recover_schedule = scheduled_variables(schedule, variable, row)
+    else:
+        for line in options:
+            if not 1 <= len(line) <= 100:
+                raise ValueError("Nieprawidłowe warianty taboru")
+            types = [o.get("type") for o in line] if period_mode else [None] * len(line)
+            if period_mode and any(t not in ("mini", "solo", "articulated") for t in types):
+                raise ValueError("Nieprawidłowy typ taboru")
+            def value(v, bound):
+                if period_mode and type(v) in (int, float) and v == 0:
+                    return 0.
+                return positive(v, bound)
+            candidates = [(value(o["capacity"], 100000), value(o["cost"], 1e9), i)
+                          for i, o in enumerate(line)]
+            retained = []
+            # With one vehicle type for the whole line, only prune within a type.
+            best_cost = {}
+            for cap, cost, i in sorted(candidates, key=lambda x: (-x[0], x[1], x[2])):
+                t = types[i]
+                if cost < best_cost.get(t, math.inf):
+                    retained.append((cap, cost, i))
+                    best_cost[t] = cost
+            cv = variable(ub=max(c[0] for c in candidates))
+            capvars.append(cv)
+            x = [(i, variable(cost, 1., True), cap) for cap, cost, i in retained]
+            choicevars.append(x)
+            choice_types.append(types)
+            row(((col, 1.) for _, col, _ in x), 1., 1.)
+            row([(cv, 1.)] + [(col, -cap) for _, col, cap in x], 0., 0.)
 
-    for a, b, ordered in pairs:
-        for t in ("mini", "solo", "articulated"):
-            row([(col, 1.) for i, col, _ in choicevars[a] if choice_types[a][i] == t] +
-                [(col, -1.) for i, col, _ in choicevars[b] if choice_types[b][i] == t], 0., 0.)
-        if ordered:
-            row([(capvars[a], 1.), (capvars[b], -1.)], ub=0.)
+        for a, b, ordered in pairs:
+            for t in ("mini", "solo", "articulated"):
+                row([(col, 1.) for i, col, _ in choicevars[a] if choice_types[a][i] == t] +
+                    [(col, -1.) for i, col, _ in choicevars[b] if choice_types[b][i] == t], 0., 0.)
+            if ordered:
+                row([(capvars[a], 1.), (capvars[b], -1.)], ub=0.)
     service_rows = len(lo)
 
     plan_lines, lengths, circular, oneway = [], [], [], []
@@ -258,6 +261,8 @@ def _solve(data, pairs=(), period_mode=False):
         # Pick the cheapest service for each line that can carry those peaks.
         # The result is checked against every original constraint below and is
         # explicitly labelled a fallback, not an optimal MILP solution.
+        if schedule:
+            return (z, diagnostic) if recover_schedule(z, peaks) else (None, {"kind": "schedule", "bottlenecks": []})
         feasible = [[(obj[col], choice, col, cap) for choice, col, cap in candidates
                      if cap + 1e-5 >= peaks[i]] for i, candidates in enumerate(choicevars)]
         if any(not f for f in feasible):
@@ -329,6 +334,8 @@ def _solve(data, pairs=(), period_mode=False):
             "flexibleGroups": flexible, "boardings": boarding,
             "variables": len(obj), "constraints": len(lo), "nonzeros": int(matrix.nnz),
             "linePeaks": peaks, "lineBoardings": line_boardings}
+    if schedule:
+        response["servicePlans"] = read_schedule(x)
     if fallback is not None:
         response["fallback"] = fallback
     if data.get("returnAllocations") is True:
@@ -336,10 +343,190 @@ def _solve(data, pairs=(), period_mode=False):
     return response
 
 
+TACTS = (10, 20, 30, 60, 120)
+MAX_SINGLE = 11  # Fewer than 12 departures per direction in a 24h day.
+
+
+def scheduled_variables(layout, variable, row):
+    """One fleet type and either two regular bands or independent single
+    departures. Capacity for a single departure is one whole vehicle."""
+    slots, options, periods, dirs, auto = (layout[k] for k in
+                                          ("slots", "options", "periods", "dirs", "auto"))
+    by_line = [[] for _ in options]
+    for k, (l, h, d) in enumerate(slots):
+        by_line[l].append((k, h, d))
+    cv = [None] * len(slots)
+    models = []
+    for l, choices in enumerate(options):
+        mask = periods[l]
+        if len(mask) != 24 or any(type(b) is not int or b not in (-1, 0, 1) for b in mask):
+            raise ValueError("Nieprawidłowe okresy")
+        if not 1 <= len(choices) <= 100:
+            raise ValueError("Nieprawidłowe warianty taboru")
+        types = defaultdict(dict)
+        for o in choices:
+            t, i, c, cost = (o[k] for k in ("type", "interval", "capacity", "cost"))
+            if t not in ("mini", "solo", "articulated") or i not in (0, *TACTS) or i in types[t]:
+                raise ValueError("Nieprawidłowy wariant taktu")
+            if not all(type(v) in (float, int) and math.isfinite(v) and 0 <= v <= bound
+                       for v, bound in ((c, 100000), (cost, 1e9))) or (i == 0) != (c == 0) or (i == 0) != (cost == 0):
+                raise ValueError("Nieprawidłowa pojemność lub koszt")
+            types[t][i] = (float(c), float(cost))
+        if any(set(v) != {0, *TACTS} for v in types.values()):
+            raise ValueError("Niekompletne warianty taktu")
+        records = []
+        for t, opts in types.items():
+            reg, sparse = variable(ub=1., binary=True), variable(ub=1., binary=True)
+            regular = []
+            for b in (0, 1):
+                n = mask.count(b)
+                fast = 1 if 1 in mask else 0
+                accepted = [(i, c, cost*n) for i, (c, cost) in opts.items()
+                            if (n or i == 0) and (i != 120 or all(
+                            (h>0 and mask[h-1]==b) or (h<23 and mask[h+1]==b)
+                            for h in range(24) if mask[h]==b)) and (not auto[l] or b != fast or i == 0 or
+                            i <= {"solo": 60, "articulated": 30}.get(t, 120))]
+                r = [(i, c, cost, variable(cost, 1., True)) for i, c, cost in accepted]
+                row([(v, 1.) for _, _, _, v in r]+[(reg, -1.)], 0., 0.)
+                regular.append(r)
+            if 0 in mask and 1 in mask:
+                row([(v, c) for _, c, _, v in regular[0]] +
+                    [(v, -c) for _, c, _, v in regular[1]], ub=0.)
+            single_cap, cost = opts[60]
+            trip_cost = cost / dirs[l]
+            trips = {}
+            for k, h, d in by_line[l]:
+                v = variable(trip_cost, 1., True)
+                trips[k] = (v, h, d)
+                row([(v, 1.), (sparse, -1.)], ub=0.)
+            for d in range(dirs[l]):
+                row([(v, 1.) for v, _, direction in trips.values() if direction == d] +
+                    [(sparse, -MAX_SINGLE)], ub=0.)
+            records.append((t, reg, sparse, regular, single_cap, trip_cost, trips))
+        row([(v, 1.) for _, reg, sparse, *_ in records for v in (reg, sparse)], 1., 1.)
+        for k, h, d in by_line[l]:
+            b = mask[h]
+            coefficients = [(v, c) for _, _, _, r, _, _, _ in records for _, c, _, v in r[b]]
+            coefficients += [(trips[k][0], c) for _, _, _, _, c, _, trips in records]
+            cv[k] = variable(ub=max(c for _, c in coefficients))
+            row([(cv[k], -1.)]+coefficients, 0., 0.)
+        models.append(records)
+
+    def read(x):
+        result = []
+        for l, records in enumerate(models):
+            for t, reg, sparse, regular, _, _, trips in records:
+                if x[reg] > .5:
+                    result.append({"type": t, "mode": "regular", "intervals": [
+                        next(i for i, _, _, v in r if x[v] > .5) for r in regular]})
+                    break
+                if x[sparse] > .5:
+                    departures = [[] for _ in range(dirs[l])]
+                    for v, h, d in trips.values():
+                        if x[v] > .5:
+                            departures[d].append(h)
+                    result.append({"type": t, "mode": "sparse", "departures": [sorted(h) for h in departures]})
+                    break
+            else:
+                raise ValueError("Brak wariantu rozkładu")
+        return result
+
+    def recover(z, peaks):
+        # LP fallback: select cheapest feasible service independently for each
+        # line from the fixed, relaxed passenger allocation; full matrix check follows.
+        for l, records in enumerate(models):
+            need = [max((peaks[k] for k, h, d in by_line[l] if periods[l][h] == b), default=0.) for b in (0, 1)]
+            candidates = []
+            for _, reg, sparse, regular, cap, trip_cost, trips in records:
+                for a in regular[0]:
+                    for b in regular[1]:
+                        if a[1]+1e-5 >= need[0] and b[1]+1e-5 >= need[1] and (
+                                not (0 in periods[l] and 1 in periods[l]) or a[1] <= b[1]+1e-6):
+                            candidates.append((a[2]+b[2], [reg, a[3], b[3]],
+                                               [(k, (a, b)[periods[l][h]][1]) for k, h, d in by_line[l]]))
+                selected = [k for k in trips if peaks[k] > 1e-5]
+                if all(peaks[k] <= cap+1e-5 for k in selected) and all(
+                        sum(trips[k][2] == d for k in selected) <= MAX_SINGLE for d in range(dirs[l])):
+                    candidates.append((len(selected)*trip_cost, [sparse]+[trips[k][0] for k in selected],
+                                       [(k, cap if k in selected else 0.) for k in trips]))
+            if not candidates:
+                return False
+            _, active, caps = min(candidates, key=lambda a: a[0])
+            z[active] = 1.
+            for k, c in caps:
+                z[cv[k]] = c
+        return True
+    return cv, read, recover
+
+
+def solve_scheduled(data):
+    plans, groups, options, periods, dirs, auto = (data[k] for k in
+        ("plans", "groups", "options", "periods", "lineDirections", "automaticFleet"))
+    if not (1 <= len(options) <= 500 and 1 <= len(plans) <= 1500 and len(groups) <= MAX_GROUPS
+            and len(options) == len(periods) == len(dirs) == len(auto)
+            and all(type(d) is int and d in (1, 2) for d in dirs)
+            and all(type(v) is bool for v in auto)):
+        raise ValueError("Nieprawidłowy model rozkładów")
+    slots, slot_index, expanded_plans, plan_index, plan_source, expanded_groups = [], {}, [], {}, [], []
+    total_alts = 0
+    for h, n, alts in groups:
+        if type(h) is not int or not 0 <= h < 24:
+            raise ValueError("Nieprawidłowa godzina")
+        total_alts += len(alts)
+        if not 1 <= len(alts) <= 100 or total_alts > MAX_ALTERNATIVES:
+            raise ValueError("Za dużo alternatyw lub pusta grupa")
+        mapped = []
+        for p, i, j in alts:
+            if type(p) is not int or not 0 <= p < len(plans):
+                raise ValueError("Nieprawidłowa relacja")
+            orig = plans[p]
+            l = orig["line"]
+            if type(l) is not int or not 0 <= l < len(options):
+                raise ValueError("Nieprawidłowa linia")
+            d = orig.get("directionIndex")
+            if d is None:
+                d = 0 if orig["circular"] or i < j else 1
+            if type(d) is not int or not 0 <= d < dirs[l] or periods[l][h] not in (0, 1):
+                raise ValueError("Nieprawidłowy kierunek lub godzina")
+            key = (l, h, d)
+            if key not in slot_index:
+                slot_index[key] = len(slots)
+                slots.append(key)
+            slot = slot_index[key]
+            if (p, slot) not in plan_index:
+                plan_index[p, slot] = len(expanded_plans)
+                expanded_plans.append({**orig, "line": slot})
+                plan_source.append(p)
+            mapped.append([plan_index[p, slot], i, j])
+        expanded_groups.append([h, n, mapped])
+    if not slots:
+        return {"ok": True, "servicePlans": [{"type": choices[0]["type"], "mode": "regular", "intervals": [0, 0]} for choices in options],
+                "linePeaks": [0.]*len(options), "lineBoardings": [0.]*len(options), "periodPeaks": [[0.,0.] for _ in options],
+                "allocations": [], "cost": 0., "optimal": True}
+    layout = dict(slots=slots, options=options, periods=periods, dirs=dirs, auto=auto)
+    solved = _solve({**data, "plans": expanded_plans, "groups": expanded_groups, "options": [None]*len(slots)},
+                    period_mode=True, schedule=layout)
+    for diagnostic in (solved.get("diagnostic"), (solved.get("fallback") or {}).get("diagnostic")):
+        for b in (diagnostic or {}).get("bottlenecks", []):
+            l, h, d = slots[b["line"]]
+            b.update(line=l, plan=plan_source[b["plan"]], direction=d)
+    if solved["ok"]:
+        solved.pop("choices")
+        peaks, boards = [[0., 0.] for _ in options], [0.]*len(options)
+        for (l, h, d), n, b in zip(slots, solved["linePeaks"], solved["lineBoardings"]):
+            band = periods[l][h]
+            peaks[l][band] = max(peaks[l][band], n)
+            boards[l] += b
+        solved.update(periodPeaks=peaks, linePeaks=[max(p) for p in peaks], lineBoardings=boards)
+    return solved
+
+
 def solve(data):
     """Expand only the two service periods, but keep the original OD groups.
     Every alternative remains bound to its true boarding hour and same stops.
     """
+    if data.get("scheduled") is True:
+        return solve_scheduled(data)
     if "periods" not in data:
         return _solve(data)
     plans, groups, options, periods = (data[k] for k in ("plans", "groups", "options", "periods"))

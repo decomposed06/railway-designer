@@ -66,3 +66,41 @@ minimalnej obsługi linii.
 W zapisie projektu pojawia się `servicePlan` (dwa takty, 24 oznaczenia okresów). Dotychczasowe pole `interval` zawiera najkrótszy dodatni takt dla zgodności ze starszymi projektami; 640 dla całkowicie nieczynnej linii. Długie odstępy to średnia pojemność godzinowa, a nie gwarancja konkretnego odjazdu w każdej godzinie. Raport pokazuje godziny bez kursów, godziny szczytowe, wykres potoku i limitu godzinowego, wozokilometry w dobie oraz szacowane pojazdy według taktów. Flota całej sieci to suma maksymalnych potrzeb linii, bez współdzielenia pojazdów między liniami. Koszt okresowy to suma godzinowych kosztów w aktywnych godzinach, a poprzedni stały takt porównywany jest w godzinach potencjalnej obsługi w tym samym modelu. Nie jest to rozkład ani plan obiegów (nie uwzględnia przejść między okresami). Dotychczasowe modele ze stałym taktem nadal dostępne.
 
 Test: `node tests/test_service_periods.cjs` oraz `python3 -m unittest discover -s tests -p test_bus_solver.py`.
+
+### Takty standardowe i pojedyncze kursy (model godzinowy)
+
+W modelu okresowym klient wysyła `scheduled: true`, `lineDirections` (1
+lub 2) i warianty 0/10/20/30/60/120 minut. Solver wybiera dla każdej linii
+jeden typ taboru i jeden z dwóch sposobów obsługi:
+
+* regularny takt podstawowy/szczytowy (0 oznacza wyłączenie okresu);
+  120 minut jest średnią przepustowością, nie rozkładem minutowym, i nie
+  jest dostępne w izolowanych jednogodzinnych okresach;
+* pojedyncze kursy, najwyżej 11 na dobę na kierunek (poniżej 12 kursów
+  taktu dwugodzinnego w dobie). Każdy kurs ma pełną pojemność jednego
+  pojazdu przy docelowym napełnieniu; decyzje godzinowe są niezależne
+  dla obu kierunków, ale typ pojazdu jest wspólny dla linii.
+
+Wariant rzadki ma pole `servicePlan: {version:2, mode:"sparse",
+departures:[[7,15],[16]]}`. Liczby oznaczają GODZINY modelu
+(np. 7 = 07:00–08:00), nie odjazd z konkretnego krańca;
+na mapie i w raporcie wyświetlamy proponowane godziny.
+Pole `interval` dla kompatybilności wynosi 120, lecz nie jest taktem
+takiej linii. Pojemność godzinowa i raport korytarzowy uwzględniają
+konkretny kierunek. Liczba kursów i wozokilometry uwzględniają
+rzeczywiste kierunki; przy braku ich długości używamy średniej.
+Szacowany koszt jednego kursu to koszt godziny taktu 60 podzielony
+przez liczbę kierunków; nie są to stawki operatora ani plan obiegów.
+Szacunek liczby pojazdów w trybie rzadkim uwzględnia nakładanie się
+kursów o przybliżonym czasie przejazdu, ale nie pozycję pojazdu.
+
+Wszystkie grupy i ich godziny są nadal zachowane. Nie przesuwamy
+potoków z sąsiednich godzin ani nie symulujemy czasowych przesiadek.
+Jeśli nawet mały popyt występuje przez wiele godzin i nie może
+przejść na inną linię, wymagany pozostaje takt regularny. Starsza
+wersja modelu okresowego pozostaje obsługiwana przez API, a modele
+stałe mają teraz standardowe takty. Poprzedni iteracyjny model nie
+został zmieniony.
+
+Testy: `python3 -m unittest discover -s tests -p 'test_bus*.py'`
+oraz `node tests/test_service_periods.cjs`.
