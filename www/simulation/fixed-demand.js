@@ -15,6 +15,7 @@ const fixedDemandModel=(()=>{
   }
   return {add,finish:()=>({keys,kinds,slabs,count})};
  }
+ const mismatch=(message,expected,actual,context={})=>{const delta=actual-expected,e=Error(message+'; oczekiwano '+expected+', odtworzono '+actual+', różnica '+(Number.isFinite(delta)?delta.toFixed(6):'nie ustalono'));e.milpDiagnostic={message,expected,actual,delta,...context};return e};
  const close=(a,b)=>Math.abs(a-b)<=Math.max(1e-5,Math.max(Math.abs(a),Math.abs(b))*1e-8);
  function change(plan,meta,i,j,h,n,transfer,kind,a,b){
   if(!n)return;
@@ -39,7 +40,7 @@ const fixedDemandModel=(()=>{
   for(const [id,values] of solved.allocations){
    const g=groups[id];if(!Number.isInteger(id)||!g||g[2].length<2||allocated.has(id)||!Array.isArray(values)||values.length!==g[2].length||values.some(v=>!Number.isFinite(v)||v< -EPS))throw Error('Nieprawidłowy rozdział grupy MILP');
    const total=values.reduce((s,v)=>s+Math.max(0,v),0);
-   if(!close(total,g[1])||!(total>0))throw Error('MILP zmienił popyt grupy relacji');
+   if(!close(total,g[1])||!(total>0))throw mismatch('MILP zmienił popyt grupy relacji',g[1],total,{group:id,hour:g[0],alternatives:g[2]});
    allocated.set(id,values.map(v=>Math.max(0,v)/total));
   }
   if(allocated.size!==byKey.size)throw Error('Niepełny rozdział wspólnych relacji');
@@ -60,7 +61,7 @@ const fixedDemandModel=(()=>{
     if(++processed%8192===0)await tick('Rozdział pasażerów MILP',processed,totalRecords);
    }
   }
-  for(const id of allocated.keys())if(!close(seen.get(id)||0,groups[id][1]))throw Error('Niepełne odtworzenie wspólnej relacji MILP');
+  for(const id of allocated.keys())if(!close(seen.get(id)||0,groups[id][1]))throw mismatch('Niepełne odtworzenie wspólnej relacji MILP',groups[id][1],seen.get(id)||0,{group:id,hour:groups[id][0]});
   // Independently check all reconstructed stop and hourly occupancies against
   // the solver's predicted line peaks and boarding totals, before publishing.
   const peaks=solved.linePeaks.map(()=>0),boardings=solved.lineBoardings.map(()=>0);
@@ -69,16 +70,17 @@ const fixedDemandModel=(()=>{
    const p=result.plans[i],meta=input.plans[i],line=meta.line,d=p.diag;
    p.dailyBoardings=clean(p.dailyBoardings);boardings[line]+=p.dailyBoardings;
    d.direct=clean(d.direct);d.transfer=clean(d.transfer);
-   if(!close(d.direct+d.transfer,p.dailyBoardings))throw Error('Niezgodna suma wejść po rozdziale MILP');
+   if(!close(d.direct+d.transfer,p.dailyBoardings))throw mismatch('Niezgodna suma wejść po rozdziale MILP',p.dailyBoardings,d.direct+d.transfer,{line,plan:i});
    for(const k of Object.keys(d.purposes))d.purposes[k]=clean(d.purposes[k]);
    for(const [k,v] of d.od){v.n=clean(v.n);if(!v.n)d.od.delete(k)}
    for(const [k,n] of d.jobs){const v=clean(n);if(v)d.jobs.set(k,v);else d.jobs.delete(k)}
    let on=0,off=0;for(const c of Object.values(p.stopCounts||{})){c[0]=clean(c[0]);c[1]=clean(c[1]);on+=c[0];off+=c[1]}
-   if(!close(on,p.dailyBoardings)||!close(off,p.dailyBoardings))throw Error('Niezgodne wejścia i wyjścia MILP');
-   for(const load of p.loads){let sum=0;for(let j=0;j<load.length;j++){sum+=load[j];if(j<meta.length-1)peaks[line]=Math.max(peaks[line],clean(sum));else if(!close(sum,0))throw Error('Pasażerowie pozostali na końcu odcinka MILP')}}
+   if(!close(on,p.dailyBoardings))throw mismatch('Niezgodne wejścia MILP',p.dailyBoardings,on,{line,plan:i});if(!close(off,p.dailyBoardings))throw mismatch('Niezgodne wyjścia MILP',p.dailyBoardings,off,{line,plan:i});
+   for(const load of p.loads){let sum=0;for(let j=0;j<load.length;j++){sum+=load[j];if(j<meta.length-1)peaks[line]=Math.max(peaks[line],clean(sum));else if(!close(sum,0))throw mismatch('Pasażerowie pozostali na końcu odcinka MILP',0,sum,{line,plan:i})}}
   }
-  if(peaks.some((n,i)=>!close(n,solved.linePeaks[i]))||boardings.some((n,i)=>!close(n,solved.lineBoardings[i])))throw Error('Napełnienia odtworzone z relacji nie odpowiadają rozwiązaniu MILP');
-  if(!close(boardings.reduce((n,v)=>n+v,0),solved.boardings))throw Error('Niezgodna suma wejść MILP');
+  for(const [line,n] of peaks.entries())if(!close(n,solved.linePeaks[line]))throw mismatch('Niezgodny szczyt MILP',solved.linePeaks[line],n,{line});
+  for(const [line,n] of boardings.entries())if(!close(n,solved.lineBoardings[line]))throw mismatch('Niezgodne wsiadania linii MILP',solved.lineBoardings[line],n,{line});
+  if(!close(boardings.reduce((n,v)=>n+v,0),solved.boardings))throw mismatch('Niezgodna suma wejść MILP',solved.boardings,boardings.reduce((n,v)=>n+v,0));
   await tick('Sprawdzono bilans pasażerów i napełnienia',totalRecords,totalRecords);
   result.flexibleBatches=null;
   return {peaks,boardings,records:totalRecords};
