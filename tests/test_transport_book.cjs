@@ -1,0 +1,18 @@
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const book=require('../www/simulation/transport-book.js'),svg=require('../www/simulation/network-svg.js'),periods=require('../www/simulation/service-periods.js');
+const active=Array.from({length:24},(_,h)=>h<6?-1:h===7||h===14?1:0);
+const route={interval:15,servicePlan:{version:1,intervals:[30,15],hours:active}};
+assert.deepEqual(book.work(route,periods,20,2),{cycles:40,courses:80,meanKm:10,vehicleKm:800});
+assert.deepEqual(book.work({interval:60},periods,15,1),{cycles:18,courses:18,meanKm:15,vehicleKm:270});
+const p=[50.7,16.3],q=[50.9,16.6];
+const path=Array.from({length:48},(_,i)=>[p[0]+(q[0]-p[0])*i/47,p[1]+(q[1]-p[1])*i/47]);
+const stops=path.map((p,i)=>({n:i+1,p,name:'Przystanek '+(i+1)+' – osiedle' +(i%4===0?' im. Komisji Edukacji Narodowej':''),counts:[100-i,2*i]}));
+const mk=(name,color)=>({name,color,relation:'Wałbrzych – Świdnica',km:27,boarding:1300,peak:120,frequency:'30/15 min',vehicle:'Solo',buses:7,tacts:active.map((_,h)=>periods.at(route,h)),hourCap:Array(24).fill(160),hours:active.map((_,i)=>[i===14?120:i*3,i*2]),util:75,minTact:15,maxTact:30,work:book.work(route,periods,54,2),purposes:Object.keys(book.purpose).map(k=>[k,73]),generators:Array.from({length:6},(_,i)=>({name:'Skrzynie Manualne C55, Hybrydowe HV S, HV SS, TMMP '+i,n:91})),directions:[{dir:0,label:'Wałbrzych – Świdnica',path,stops,peakHour:14,profile:stops.slice(0,-1).map((_,i)=>({n:20+i}))},{dir:1,label:'Świdnica – Wałbrzych',path:[...path].reverse(),stops:[...stops].reverse().map((s,i)=>({...s,n:i+1})),peakHour:7,profile:stops.slice(0,-1).map((_,i)=>({n:20+i}))}]});
+const lines=[mk('17','#234567'),mk('19','#ea5200')],roads=[{name:'17',color:'#234567',paths:[{path,stops:stops.map((s,i)=>({...s,terminal:i===0||i===stops.length-1}))}]}];
+const a=book.atlas(roads);assert.ok(a.tiles.length>1);assert.ok(a.tiles.every(t=>t.lines.length));
+assert.ok(a.tiles.some(t=>t.lines[0].paths.some(r=>r.stops.some(s=>s.terminal))));
+const clipped=book.clipRoutes(roads,[50.75,16.3,50.8,16.6]);assert.ok(clipped[0].paths.every(r=>r.stops.every(s=>!s.terminal)),'No fake terminal at sheet edge');
+const data={date:'2026-12-18T10:00:00Z',demandDate:'2026-12-18T09:00:00Z',assignmentDate:'2026-12-18T10:00:00Z',population:200000,totalTrips:150000,potentialTrips:48000,report:{totals:{lines:2,stops:48,km:54,buses:14,boarding:2600,overloaded:0,zero:0}},parameters:Array.from({length:29},(_,i)=>['Parametr '+i,'Wartość '+i]),generators:Array.from({length:21},(_,i)=>({name:'Zakład produkcyjny – Skrzynie Manualne C55, Hybrydowe HV S, HV SS, TMMP '+i,kind:'Praca',people:2458,trips:3000,potential:200})),settlements:[{name:'Podzamcze',population:22000,coverage:89,interval:15,stops:29}],lines,roadSegments:path.slice(1).map((b,i)=>({a:path[i],b,n:300+i*5})),roadMax:600,roadMinimum:10,roadMissed:5,features:[{id:'r',geometry:{type:'LineString',coordinates:path.map(p=>[p[1],p[0]])},properties:{tags:{highway:'primary'}}},{id:'town',geometry:{type:'Point',coordinates:[16.4,50.75]},properties:{tags:{place:'town',name:'Wałbrzych'}}}],classify:svg.classify,warnings:['Przykład testowy – dane syntetyczne.']};
+const result=book.build(data,svg.bookMap);assert.equal(result.pages,(result.html.match(/<section class="page /g)||[]).length);assert.ok(result.html.includes('Bilans pracy przewozowej'));assert.ok(result.html.includes((4320).toLocaleString('pl-PL')));assert.match(result.html,/Arkusz [A-Z][0-9]+/);assert.ok(result.html.includes('Potencjalne potoki komunikacji zbiorowej'));
+if(process.env.BOOK_TEST_HTML)fs.writeFileSync(process.env.BOOK_TEST_HTML,result.html);
+console.log('Transport book – work balance, clipped atlas, directional stops, HTML content OK; '+result.pages+' A4 pages');

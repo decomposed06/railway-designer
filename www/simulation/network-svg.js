@@ -324,5 +324,35 @@
   svg+=layer('line-index','Wykaz linii i legenda',side.join(''),'transform="translate('+sideX+' '+header+') scale('+sideScale.toFixed(3)+')"')+'</svg>';
   return {svg,stats:{lines:routes.length,stops:stops.size,stopNames:symbols.groups.length,mapNames:symbols.groups.length-labels.unplaced.length,indexNames:labels.unplaced.length,terminalGroups:terminals.count,mapTerminals:terminals.placements.length,indexTerminals:terminals.unplaced.length,topography:topo.counts,width,height},placements:[...terminals.placements,...labels.placements,...badges.placements,...towns.placements]};
  }
- return {build,classify,fontFamily};
+ // A4 map panels use the same cartographic symbols and label collision
+ // engine as the large editable network SVG, but at a print-readable scale.
+ function bookMap({bounds,lines=[],features=[],topography=[],segments=null,tiles=[],measureText,overview=false,flowMax=null}){
+  const [south,west,north,east]=bounds,W=920,H=1120,lonKm=111.195*Math.cos((south+north)/2*Math.PI/180),latKm=111.195;
+  const spanX=Math.max(.02,(east-west)*lonKm),spanY=Math.max(.02,(north-south)*latKm),pxKm=Math.min((W-20)/spanX,(H-36)/spanY);
+  const x=(W-spanX*pxKm)/2,y=(H-36-spanY*pxKm)/2,box=[x,y,x+spanX*pxKm,y+spanY*pxKm];
+  const project=p=>[x+(p[1]-west)*lonKm*pxKm,y+(north-p[0])*latKm*pxKm];
+  const topo=background(features,topography,project,box,pxKm),occupied=grid(72),routeGrid=grid(80);
+  const {stops,lineData}=collectStops(lines),routes=buildRoutes(lineData,stops,project,routeGrid);
+  let body=topo.svg,missing=[],terminalMissing=[];
+  // Width uses a fixed regional maximum, not a local rescale.
+  if(segments){
+   const mx=Math.max(1,Number(flowMax)||segments.reduce((n,r)=>Math.max(n,Number(r.n)||0),0)),width=n=>.7+Math.min(11,10*Math.sqrt(n/mx));
+   body+=layer('road-flow','Potencjalne podróże KZ',segments.filter(r=>r.n>0).sort((a,b)=>a.n-b.n).map(r=>polyline([project(r.a),project(r.b)],'fill="none" stroke="#ad354b" stroke-opacity=".68" stroke-width="'+num(width(r.n))+'"')).join(''),'stroke-linecap="round"');
+  }else if(overview){
+   // The atlas locator deliberately omits individual stops.
+   body+=routes;
+  }else{
+   const symbols=buildSymbols(stops,project,occupied,pxKm),ends=placeTerminals(symbols.groups,lineData,occupied,routeGrid,box,measureText),labels=labelLayout(symbols.groups,occupied,routeGrid,box,measureText),badges=placeBadges(lineData,occupied,box,measureText);
+   body+=routes+ends.leaders+labels.leaders+symbols.svg+labels.svg+badges.svg+ends.svg;
+   missing=labels.unplaced.map(g=>({code:g.called?g.code:'',name:g.name}));
+   terminalMissing=ends.unplaced.map(e=>({name:e.g.name,lines:e.lines.map(l=>l.name).join(', ')}));
+  }
+  body+=placeTowns(topo.places,occupied,box,measureText).svg;
+  if(tiles.length)for(const t of tiles){const a=project([t.bounds[2],t.bounds[1]]),b=project([t.bounds[0],t.bounds[3]]);body+='<rect x="'+num(a[0])+'" y="'+num(a[1])+'" width="'+num(b[0]-a[0])+'" height="'+num(b[1]-a[1])+'" fill="none" stroke="#334155" stroke-width="1.8" stroke-dasharray="6 4"/>'+text(a[0]+7,a[1]+24,t.id,19,'font-weight="700" fill="#172554" stroke="#fff" stroke-width="4" paint-order="stroke"')}
+  const scaleKm=[.1,.2,.5,1,2,5,10,20].filter(n=>n*pxKm<=230).at(-1)||.1;
+  const legend='<path d="M12 '+(H-20)+'h'+num(scaleKm*pxKm)+'" stroke="#34434a" stroke-width="3"/>'+text(12,H-5,'0',12)+text(12+scaleKm*pxKm,H-5,scaleKm+' km',12,'text-anchor="end"')+text(W-10,H-10,'↑ N',18,'text-anchor="end" font-weight="700"');
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'" font-family="'+esc(fontFamily)+'" fill="#24323a"><defs><clipPath id="book-clip"><rect x="'+num(box[0])+'" y="'+num(box[1])+'" width="'+num(box[2]-box[0])+'" height="'+num(box[3]-box[1])+'"/></clipPath></defs><rect width="'+W+'" height="'+H+'" fill="#fff"/><rect x="'+num(box[0])+'" y="'+num(box[1])+'" width="'+num(box[2]-box[0])+'" height="'+num(box[3]-box[1])+'" fill="#faf9f4"/><g clip-path="url(#book-clip)">'+body+'</g><rect x="'+num(box[0])+'" y="'+num(box[1])+'" width="'+num(box[2]-box[0])+'" height="'+num(box[3]-box[1])+'" fill="none" stroke="#cfd4ce"/>'+legend+'</svg>';
+  return {svg,missing,terminalMissing};
+ }
+ return {build,bookMap,classify,fontFamily};
 });
