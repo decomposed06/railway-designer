@@ -28,16 +28,20 @@ function elevationSampler(grid){
 function effectiveWalkDistance(d,a,b){return Number.isFinite(a)&&Number.isFinite(b)?d+Math.abs(a-b)*.006:d}
 async function pedestrianAccessIndex(plans,access,features,tick){
  const elevation=elevationSampler(access.elevation),graph=await walkingGraphModel.build(features,elevation,{tick}),atStop=new Map(),points=new Map(access.points),curve=access.curve,max=curve.at(-1)[0]/1000;
- const snap=graph.snap;
+ const snap=graph.snap,pointIds=new Map(access.points.map(([k],i)=>[k,i])),snaps=new Map(),walkMax=(access.directWalkLimit||0)*4.5/60;
+ // Reuse the same bounded search for short OD walking alternatives, regardless of stops.
+ const pointSnap=i=>{if(!snaps.has(i))snaps.set(i,snap(access.points[i][1],.15));return snaps.get(i)};
  function factor(d){const m=d*1000;if(m>=curve.at(-1)[0])return 0;for(let i=1;i<curve.length;i++){const [x,y]=curve[i],[a,b]=curve[i-1];if(m<=x)return (b+(y-b)*(m-a)/(x-a))/100}return 0}
  let order=0;for(const p of plans)for(const i of p.stops){const pos=p.l.path[i],s=snap(pos,.075);if(s){const [u,d]=s;if(!atStop.has(u))atStop.set(u,[]);atStop.get(u).push({p,i,d,order})}order++}
  const ds=new Float64Array(graph.size),marks=new Uint32Array(graph.size);let stamp=0,queries=0;
- function get(k){queries++;const p=points.get(k),start=p&&snap(p,.15);if(!start)return [];const out=[],heap=[];stamp++;const [u0,d0]=start;if(d0>=max)return out;
+ function get(k){queries++;const id=pointIds.get(k),start=id===undefined?null:pointSnap(id),out=[],walks=[],targets=new Map(),heap=[];out.walks=walks;if(!start)return out;
+  for(const j of access.walkPairs?.[id]||[]){const node=pointSnap(j);if(!node)continue;const [u,d]=node;if(!targets.has(u))targets.set(u,[]);targets.get(u).push([j,d])}
+  const searchMax=Math.max(max,targets.size?walkMax:0);stamp++;const [u0,d0]=start;if(d0>=searchMax)return out;
   function push(v){let i=heap.length;heap.push(v);while(i){const j=(i-1)>>1;if(heap[j][0]<=v[0])break;heap[i]=heap[j];i=j}heap[i]=v}
   function pop(){const t=heap[0],v=heap.pop();if(heap.length){let i=0;while(i*2+1<heap.length){let j=i*2+1;if(j+1<heap.length&&heap[j+1][0]<heap[j][0])j++;if(heap[j][0]>=v[0])break;heap[i]=heap[j];i=j}heap[i]=v}return t}
   marks[u0]=stamp;ds[u0]=d0;push([d0,u0]);
-  while(heap.length){const [d,u]=pop();if(marks[u]!==stamp||ds[u]!==d)continue;for(const st of atStop.get(u)||[]){const walk=d+st.d,f=factor(walk);if(f>0)out.push({p:st.p,i:st.i,d:walk,factor:f,order:st.order})}for(let e=graph.head(u);e>=0;e=graph.next(e)){const v=graph.to(e),z=d+graph.weight(e);if(z<max&&(marks[v]!==stamp||z<ds[v])){marks[v]=stamp;ds[v]=z;push([z,v])}}}
-  out.sort((a,b)=>a.order-b.order);return out;
+  while(heap.length){const [d,u]=pop();if(marks[u]!==stamp||ds[u]!==d)continue;for(const [j,end] of targets.get(u)||[]){const km=d+end;if(km<=walkMax)walks.push([j,km])}for(const st of atStop.get(u)||[]){const walk=d+st.d,f=factor(walk);if(f>0)out.push({p:st.p,i:st.i,d:walk,factor:f,order:st.order})}for(let e=graph.head(u);e>=0;e=graph.next(e)){const v=graph.to(e),z=d+graph.weight(e);if(z<=searchMax&&(marks[v]!==stamp||z<ds[v])){marks[v]=stamp;ds[v]=z;push([z,v])}}}
+  out.sort((a,b)=>a.order-b.order);walks.sort((a,b)=>a[0]-b[0]);return out;
  }
  return {get,stats:()=>({accessQueries:queries,walkGraphNodes:graph.size,walkGraphEdges:graph.edgeCount,walkGraphSlabBytes:graph.bytes})};
 }
@@ -47,11 +51,14 @@ function accessBuffer(bytes){return typeof SharedArrayBuffer==='function'?new Sh
 async function packAccess(plans,access,tick,walkingFeatures){
  const index=walkingFeatures?await pedestrianAccessIndex(plans,access,walkingFeatures,tick):spatialAccessIndex(plans,access),keys=access.points.map(([k])=>k),offsets=new Uint32Array(accessBuffer((keys.length+1)*4)),slabs=[],ids=new Map(plans.map((p,i)=>[p,i]));
  const stops=[],stopIds=plans.map(()=>new Map());for(const [p,plan] of plans.entries())for(const i of plan.stops){stopIds[p].set(i,stops.length);stops.push([p,i])}
- let records=0;for(let i=0;i<keys.length;i++){for(const c of index.get(keys[i])){if(records===0xffffffff)throw Error('Zbyt wiele dojść do przystanków');const local=records%ACCESS_SLAB;
-  if(!local){if(offsets.byteLength+(slabs.length+1)*ACCESS_SLAB*20>(access.maxBytes||128*1048576))return null;slabs.push({stop:new Uint32Array(accessBuffer(ACCESS_SLAB*4)),distance:new Float64Array(accessBuffer(ACCESS_SLAB*8)),factor:new Float64Array(accessBuffer(ACCESS_SLAB*8))})}
+ const pairCount=walkingFeatures?(access.walkPairs||[]).reduce((n,a)=>n+(a?.length||0),0):0;
+ const walkBytes=pairCount*12+(keys.length+1)*4;if(walkBytes+offsets.byteLength>(access.maxBytes||128*1048576))return null;
+ const walkOffsets=new Uint32Array(accessBuffer((keys.length+1)*4)),walkDest=new Uint32Array(accessBuffer(pairCount*4)),walkDistance=new Float64Array(accessBuffer(pairCount*8));let walkRecords=0;
+ let records=0;for(let i=0;i<keys.length;i++){const candidates=index.get(keys[i]);for(const [j,km] of candidates.walks||[]){walkDest[walkRecords]=j;walkDistance[walkRecords++]=km}walkOffsets[i+1]=walkRecords;for(const c of candidates){if(records===0xffffffff)throw Error('Zbyt wiele dojść do przystanków');const local=records%ACCESS_SLAB;
+  if(!local){if(walkBytes+offsets.byteLength+(slabs.length+1)*ACCESS_SLAB*20>(access.maxBytes||128*1048576))return null;slabs.push({stop:new Uint32Array(accessBuffer(ACCESS_SLAB*4)),distance:new Float64Array(accessBuffer(ACCESS_SLAB*8)),factor:new Float64Array(accessBuffer(ACCESS_SLAB*8))})}
   const slab=slabs.at(-1);slab.stop[local]=stopIds[ids.get(c.p)].get(c.i);slab.distance[local]=c.d;slab.factor[local]=c.factor;records++}offsets[i+1]=records;
   if((i+1)%250===0||i+1===keys.length)await tick('Dostępność komórek podróży',i+1,keys.length)}
- return {keys,offsets,slabs,stops,records,bytes:offsets.byteLength+slabs.length*ACCESS_SLAB*20,graphStats:index.stats?.()||{}};
+ return {keys,offsets,slabs,stops,records,walkOffsets,walkDest,walkDistance,walkRecords,directWalkLimit:access.directWalkLimit||0,bytes:walkBytes+offsets.byteLength+slabs.length*ACCESS_SLAB*20,graphStats:{...index.stats?.(),walkRecords}};
 }
 function packedAccessIndex(plans,access){
  const ids=new Map(access.keys.map((k,i)=>[k,i])),cache=new Map();let records=0,peak=0,queries=0,hits=0;
@@ -61,10 +68,18 @@ function packedAccessIndex(plans,access){
   while(cache.size&&(cache.size>=2048||records+out.length>100000)){const k=cache.keys().next().value;records-=cache.get(k).length;cache.delete(k)}
   if(out.length<=100000){cache.set(k,out);records+=out.length;peak=Math.max(peak,records)}return out;
  }
- return {get,has:k=>{const i=ids.get(k);return i!==undefined&&access.offsets[i+1]>access.offsets[i]},stats:()=>({accessQueries:queries,accessHits:hits,accessPeakRecords:peak})};
+ function directWalkKm(a,b){const i=ids.get(a),j=ids.get(b);if(i===undefined||j===undefined||!access.walkOffsets)return null;let lo=access.walkOffsets[i],hi=access.walkOffsets[i+1];while(lo<hi){const m=(lo+hi)>>>1;if(access.walkDest[m]<j)lo=m+1;else hi=m}return lo<access.walkOffsets[i+1]&&access.walkDest[lo]===j?access.walkDistance[lo]:null}
+ return {get,directWalkKm,has:k=>{const i=ids.get(k);return i!==undefined&&access.offsets[i+1]>access.offsets[i]},stats:()=>({accessQueries:queries,accessHits:hits,accessPeakRecords:peak})};
+}
+// Smooth time-based mode choice; leave a residual transit demand for people
+// who cannot or do not want to walk. Fade out at the configurable walk horizon.
+function walkingDiversionShare(walkMinutes,busMinutes,limit){
+ if(!Number.isFinite(walkMinutes)||limit<=0||walkMinutes>=limit)return 0;
+ const taper=Math.min(1,(limit-walkMinutes)/Math.min(3,limit));
+ return taper*Math.min(.95,1/(1+Math.exp((walkMinutes-busMinutes)/3)));
 }
 self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures,access,buildAccess,choicePenalty=30,collectGroups=false,collectDetails=false}})=>{try{const started=performance.now();const tick=async(label,n,total)=>{const elapsed=(performance.now()-started)/1000;self.postMessage({progress:true,label,n,total,elapsed})};
- if(buildAccess){const packed=await packAccess(plans,access,tick,walkingFeatures);if(!packed){self.postMessage({done:true,access:null});return}const buffers=[packed.offsets.buffer,...packed.slabs.flatMap(s=>[s.stop.buffer,s.distance.buffer,s.factor.buffer])].filter(b=>b instanceof ArrayBuffer);self.postMessage({done:true,access:packed},buffers);return}
+ if(buildAccess){const packed=await packAccess(plans,access,tick,walkingFeatures);if(!packed){self.postMessage({done:true,access:null});return}const buffers=[packed.offsets.buffer,packed.walkOffsets.buffer,packed.walkDest.buffer,packed.walkDistance.buffer,...packed.slabs.flatMap(s=>[s.stop.buffer,s.distance.buffer,s.factor.buffer])].filter(b=>b instanceof ArrayBuffer);self.postMessage({done:true,access:packed},buffers);return}
  if(buildOnly){
  const bins=new Map(),edges=plans.map(()=>[]);for(let p=0;p<plans.length;p++){const l=plans[p];for(const i of l.stops){const k=key(l.l.path[i]);if(!bins.has(k))bins.set(k,[]);bins.get(k).push([p,i])}}
  const nodes=[],ids=new Map(),spatial=new Map();
@@ -82,7 +97,8 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  // Generalised travel cost: the access curve influences route choice at both ends.
  // Keep it separate from actual journey minutes and apply the demand factor only once.
  const penalty=Number.isFinite(choicePenalty)?Math.max(0,Math.min(120,choicePenalty)):30;
- const walkCost=c=>c.choiceCost??=(c.d*60/4.5+(penalty&&c.factor<1?penalty*-Math.log(Math.max(Number.MIN_VALUE,c.factor)):0));
+ const accessPenalty=f=>penalty&&f<1?penalty*-Math.log(Math.max(Number.MIN_VALUE,f)):0;
+ const walkCost=c=>c.choiceCost??=(c.d*60/4.5+accessPenalty(c.factor));
  // The graph still searches minimum-cost paths; loading is fractional instead of winner-takes-all.
  // An acceptable alternative may cost up to 15 extra generalized minutes. At identical
  // boarding/alighting stops, passengers can take the first suitable bus even when
@@ -151,7 +167,7 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
   const uses=new Map();for(const opts of alternatives)for(const x of opts){const name=service(x.leg[0]);uses.set(name,(uses.get(name)||0)+1)}
   return alternatives.map(opts=>weightedOptions(opts.filter(x=>required.has(service(x.leg[0]))||uses.get(service(x.leg[0]))===1)));
  }
- const profile={origins:0,od:0,hits:0,scanMs:0,edgeMs:0,lookupMs:0,loadMs:0,edges:0,vertices:0,splitDirectOD:0,splitTransferOD:0,splitModeOD:0,splitPassengers:0};let unserved=0,unservedAccess=0,lostAccess=0,changed=0,direct=0,lastOrigin=null,layers=[],cache=new Map();
+ const profile={origins:0,od:0,hits:0,scanMs:0,edgeMs:0,lookupMs:0,loadMs:0,edges:0,vertices:0,splitDirectOD:0,splitTransferOD:0,splitModeOD:0,splitPassengers:0,walkedOD:0};let walked=0,unserved=0,unservedAccess=0,lostAccess=0,changed=0,direct=0,lastOrigin=null,layers=[],cache=new Map();
  function choose(a,b){
  if(a!==lastOrigin){profile.origins++;lastOrigin=a;cache.clear();layers=[];let states=new Map();
  const put=(map,p,i,v,legs,originFactor)=>{let m=map.get(p);if(!m)map.set(p,m=new Map());if(!m.has(i)||m.get(i).v>v)m.set(i,{v,i,legs,originFactor})};
@@ -202,7 +218,11 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
    }
    const sharedDirect=directSet?.length>1,sharedTransfer=transferSet?.some(x=>x.length>1),mixed=directShare>0&&directShare<1;
    if(sharedDirect)profile.splitDirectOD++;if(sharedTransfer)profile.splitTransferOD++;if(mixed)profile.splitModeOD++;
-   choice={directSet,transferSet,directShare,factor:best.factor,split:sharedDirect||sharedTransfer||mixed};
+   // Compare physical modelled time, not the artificial access-curve penalty.
+   let busMinutes=0;
+   if(directSet)busMinutes+=directShare*directSet.reduce((n,x)=>n+x.share*(x.base+x.wait-accessPenalty(x.factor)),0);
+   if(transferSet){let minutes=best.cost-accessPenalty(best.factor);for(let k=0;k<best.legs.length;k++){const leg=best.legs[k];minutes-=headway(leg[0])/2+travel(...leg);minutes+=transferSet[k].reduce((n,x)=>n+x.share*(x.wait+x.base),0)}busMinutes+=(1-directShare)*minutes}
+   choice={directSet,transferSet,directShare,factor:best.factor,split:sharedDirect||sharedTransfer||mixed,busMinutes:Math.max(0,busMinutes)};
   }
   profile.lookupMs+=performance.now()-lookupStart;cache.set(b,choice);return choice
  }
@@ -220,7 +240,7 @@ function collectLeg(option,options,hour,n,transfer,f){
  const id=hour+'|'+k;demandGroups.set(id,(demandGroups.get(id)||0)+n);
  if(flexibleRecorder&&k.includes(';')){const [p,i,j]=option.leg,alt=k.split(';').indexOf([ids.get(p),i,j].join(','));if(alt<0)throw Error('Brak wariantu relacji bazowej');flexibleRecorder.add(id,alt,n,transfer,f.kind,f.a,f.b)}
 }
-const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:key(f.a)})).sort((a,b)=>a.ak.localeCompare(b.ak));for(const f of orderedFlows){if(++flowDone%250===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=f.ak,b=key(f.b);if(a===b)continue;let n=f.n*share;const choice=choose(a,b);if(!choice){unserved+=n;if(!byCell.has(a)||!byCell.has(b))unservedAccess+=n;missedFlows.push({a:f.a,b:f.b,n,kind:f.kind,hour:f.hour,reason:!byCell.has(a)&&!byCell.has(b)?'both':!byCell.has(a)?'origin':!byCell.has(b)?'destination':'connection',originLines:[...new Set((byCell.get(a)||[]).map(y=>y.p.l.name))],destinationLines:[...new Set((byCell.get(b)||[]).map(y=>y.p.l.name))],originWalkKm:byCell.has(a)?(byCell.get(a)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null,destinationWalkKm:byCell.has(b)?(byCell.get(b)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null});continue}const loadStart=performance.now();
+const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:key(f.a)})).sort((a,b)=>a.ak.localeCompare(b.ak));for(const f of orderedFlows){if(++flowDone%250===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=f.ak,b=key(f.b);if(a===b)continue;let n=f.n*share;const choice=choose(a,b);const walkingKm=byCell.directWalkKm?.(a,b);if(walkingKm!=null){const diversion=n*walkingDiversionShare(walkingKm*60/4.5,choice?.busMinutes??Infinity,access.directWalkLimit);if(diversion>0){walked+=diversion;n-=diversion;profile.walkedOD++}}if(!choice){unserved+=n;if(!byCell.has(a)||!byCell.has(b))unservedAccess+=n;missedFlows.push({a:f.a,b:f.b,n,kind:f.kind,hour:f.hour,reason:!byCell.has(a)&&!byCell.has(b)?'both':!byCell.has(a)?'origin':!byCell.has(b)?'destination':'connection',originLines:[...new Set((byCell.get(a)||[]).map(y=>y.p.l.name))],destinationLines:[...new Set((byCell.get(b)||[]).map(y=>y.p.l.name))],originWalkKm:byCell.has(a)?(byCell.get(a)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null,destinationWalkKm:byCell.has(b)?(byCell.get(b)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null});continue}const loadStart=performance.now();
   function board([p,i,j],n,minutes,transfer,option,options){
    if(!(n>0))return;
    p.dailyBoardings+=n;p.stopCounts??={};(p.stopCounts[i]??=[0,0])[0]+=n;(p.stopCounts[j]??=[0,0])[1]+=n;
@@ -261,4 +281,4 @@ const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:ke
   profile.loadMs+=performance.now()-loadStart}
 
 
-Object.assign(profile,byCell.stats?.()||{});const output=plans.map(p=>({dailyBoardings:p.dailyBoardings,stopCounts:p.stopCounts,diag:p.diag,loads:p.loads})),flexibleBatch=flexibleRecorder?.finish();self.postMessage({done:true,plans:output,direct,changed,unserved,unservedAccess,lostAccess,missedFlows,profile,demandGroups:collectGroups?demandGroups:null,flexibleBatch},[...output.flatMap(p=>p.loads.map(a=>a.buffer)),...(flexibleBatch?.slabs||[]).map(a=>a.buffer)])}catch(e){self.postMessage({error:e.message})}};
+Object.assign(profile,byCell.stats?.()||{});const output=plans.map(p=>({dailyBoardings:p.dailyBoardings,stopCounts:p.stopCounts,diag:p.diag,loads:p.loads})),flexibleBatch=flexibleRecorder?.finish();self.postMessage({done:true,plans:output,direct,changed,walked,unserved,unservedAccess,lostAccess,missedFlows,profile,demandGroups:collectGroups?demandGroups:null,flexibleBatch},[...output.flatMap(p=>p.loads.map(a=>a.buffer)),...(flexibleBatch?.slabs||[]).map(a=>a.buffer)])}catch(e){self.postMessage({error:e.message})}};
