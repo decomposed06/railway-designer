@@ -16,7 +16,7 @@ const near=(x,y)=>assert(Math.abs(x-y)<1e-6, x+' != '+y);
  const proc=spawnSync('python3',['scripts/solve-bus-corridors.py'],{input:JSON.stringify(input),encoding:'utf8'});assert.equal(proc.status,0,proc.stderr);
  const solved=JSON.parse(proc.stdout);assert(solved.ok,solved.error);assert.deepEqual(solved.choices,[0,1]);assert.equal(solved.allocations.length,1);
  done.flexibleBatches=[done.flexibleBatch];const checked=await context.model.apply(done,input,solved);
- near(checked.boardings[0],20);near(checked.boardings[1],100);near(checked.peaks[0],20);near(checked.peaks[1],100);near(done.direct,120);
+ near(checked.boardings[0],20);near(checked.boardings[1],100);near(checked.directionBoardings[0][0][8],20);near(checked.directionBoardings[1][0][8],100);near(checked.directionBoardings[1][1][8],0);near(checked.peaks[0],20);near(checked.peaks[1],100);near(done.direct,120);
  near(done.plans[0].diag.purposes.office,20);near(done.plans[0].diag.purposes.work,0);
  near(done.plans[1].diag.purposes.work,100);near(done.plans[1].diag.jobs.get(key(a)),100);near(done.plans[1].stopCounts[0][0],100);near(done.plans[1].stopCounts[1][1],100);
  assert.equal(done.plans[0].diag.od.size,1);assert.equal(done.plans[1].diag.od.size,1);
@@ -27,7 +27,7 @@ const near=(x,y)=>assert(Math.abs(x-y)<1e-6, x+' != '+y);
  const pi={...input,groups:pg,periods:[mask,mask],options:input.options.map(os=>[...os.map((o,i)=>({...o,type:'solo',interval:i?15:60})),{type:'solo',interval:0,capacity:0,cost:0}])};
  const ps=JSON.parse(spawnSync('python3',['scripts/solve-bus-corridors.py'],{input:JSON.stringify(pi),encoding:'utf8'}).stdout);assert(ps.ok,ps.error);
  done.flexibleBatches=[done.flexibleBatch];const pc=await context.model.apply(done,pi,ps);
- near(pc.boardings.reduce((a,b)=>a+b,0),130);near(done.direct,130);
+ near(pc.boardings.reduce((a,b)=>a+b,0),130);near(pc.directionBoardings[0][0][12],10);near(done.direct,130);
  for(const [i,p] of done.plans.entries()){let n=0,v=0;for(const x of p.loads[24])v=Math.max(v,n+=x);near(v,ps.periodPeaks[i][0])}
  console.log('fixed demand: two periods preserve worker boarding groups and capacity');
  // Transfer legs retain their baseline times and OD purpose; copies of a
