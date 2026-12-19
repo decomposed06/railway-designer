@@ -62,3 +62,10 @@ assert(document.body.textContent.includes('+3.000'));
 assert(document.body.textContent.includes('Niedobór pojemności w odrzuconym planie'));
 assert(document.body.textContent.includes('Zachowany plan – stan po przeliczeniu'));
 console.log('report UI: rejected MILP, signed balance deltas and separate capacity shortage OK');
+
+report.demandAudit={version:1,sourceDate:'2026-12-18T23:00:00Z',rawId:'raw123',weightedId:'weighted123',raw:500,potential:100,local:10,delta:0,valid:true,purposes:[{kind:'hospital',potential:40}],hospitals:[{id:'H',name:'Mikulicz',potential:40}]};
+api.openNetworkReport();
+assert(document.body.textContent.includes('Kontrola popytu'));
+assert(document.body.textContent.includes('weighted123'));
+assert(document.body.textContent.includes('Mikulicz'));
+console.log('report UI: independent demand audit and hospital totals OK');
