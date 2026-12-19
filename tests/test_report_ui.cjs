@@ -69,3 +69,9 @@ assert(document.body.textContent.includes('Kontrola popytu'));
 assert(document.body.textContent.includes('weighted123'));
 assert(document.body.textContent.includes('Mikulicz'));
 console.log('report UI: independent demand audit and hospital totals OK');
+
+const lowSection=sections.find(e=>e.children[0].textContent==='Odcinki ze znikomą liczbą pasażerów');
+assert(lowSection);const lowSelect=descendants(lowSection,e=>e.tagName==='SELECT')[0];assert.equal(lowSelect.value,'10');
+const lowCard=cards.find(e=>e.textContent.includes('Odcinki ze znikomym potokiem'));lowCard.onclick();assert(lowSection.scrolled);
+assert(descendants(lowSection,e=>e.tagName==='BUTTON'&&e.textContent.includes('Przystanek')).length>0);
+console.log('report UI: low demand table, threshold and navigation OK');

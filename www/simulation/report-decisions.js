@@ -47,6 +47,27 @@ const reportDecisionModel=(()=>{
   const affected=known?removed.reduce((n,s)=>n+(Number(s.counts[0])||0)+(Number(s.counts[1])||0),0):null;
   out.push({name:line.name,dir:p.d.dir,a,b,path:path.slice(a.i,b.i+1),km:length,peak,cap,unshared,affected,alt,action:unshared?'protect':'tail'});
  }
+ // Flag absolute daily passenger crossings independently of fleet and frequency.
+ // A section joins consecutive stop intervals in the same demand band.
+ function addLowDemand(out,line,p){
+  if(!p.values||!p.d.loads.every(row=>Array.from(row).every(Number.isFinite)))return;
+  const {stops,path}=p.d;
+  let run=null;
+  const flush=()=>{if(run){out.push({...run,name:line.name,dir:p.d.dir,path:path.slice(run.a.i,run.b.i+1)});run=null}};
+  for(let j=0;j<stops.length-1;j++){
+   const a=stops[j],b=stops[j+1];let daily=0,peak=0,length=0;
+   if(a.i<0||b.i>p.count||b.i<=a.i){flush();continue}
+   for(let i=a.i;i<b.i;i++){
+    let total=0;for(let h=0;h<24;h++)total+=p.values[i*24+h];
+    daily=Math.max(daily,total);peak=Math.max(peak,p.maxima[i]);length+=km(path[i],path[i+1]);
+   }
+   const band=daily<=EPS?0:daily<=5+EPS?5:daily<=10+EPS?10:daily<=20+EPS?20:null;
+   if(band===null){flush();continue}
+   if(!run||run.band!==band){flush();run={a,b,band,km:length,daily,peak}}
+   else{run.b=b;run.km+=length;run.daily=Math.max(run.daily,daily);run.peak=Math.max(run.peak,peak)}
+  }
+  flush();
+ }
  function corridors(edges){
   const items=[];
   for(const e of edges.values()){
@@ -67,7 +88,7 @@ const reportDecisionModel=(()=>{
   return rows.sort((a,b)=>({over:0,tight:1,spare:2}[a.kind]-{over:0,tight:1,spare:2}[b.kind])||(a.kind==='spare'?b.km-a.km:b.util-a.util));
  }
  function analyze(lines,{fleet,occupancy,removal=[]}){
-  const stopLines=new Map(),edges=new Map(),decisions=[],tails=[],weak=new Map(removal.map(r=>[String(r.name),r]));
+  const stopLines=new Map(),edges=new Map(),decisions=[],tails=[],lowDemand=[],weak=new Map(removal.map(r=>[String(r.name),r]));
   for(const l of lines)for(const d of l.directions)for(const s of d.stops){const k=pointKey(s.p);if(!stopLines.has(k))stopLines.set(k,new Set());stopLines.get(k).add(l.name)}
   for(const l of lines){
    const dynamic=servicePeriodModel.valid(l.servicePlan),current=option(l,l.type,l.interval,fleet,occupancy),profiles=l.directions.map(profile),complete=profiles.length>0&&profiles.every(p=>p.values)&&!l.missingDirection;
@@ -82,6 +103,7 @@ const reportDecisionModel=(()=>{
      if(!complete||!current)e.incomplete=true;
      if(values){for(let h=0;h<24;h++){const n=values[i*24+h];e.loads[h]+=n;if(dynamic&&n>hourly[h+base]){hourly[h+base]=n;const sa=[...d.stops].reverse().find(s=>s.i<=i)||d.stops[0],sb=d.stops.find(s=>s.i>i)||d.stops.at(-1);hots[h+base]={a:sa,b:sb,path:d.path.slice(sa.i,sb.i+1),hour:h}}}if(maxima[i]>peak){peak=maxima[i];let hour=0;for(let h=1;h<24;h++)if(values[i*24+h]>values[i*24+hour])hour=h;const sa=[...d.stops].reverse().find(s=>s.i<=i)||d.stops[0],sb=d.stops.find(s=>s.i>i)||d.stops.at(-1);hot={a:sa,b:sb,path:d.path.slice(sa.i,sb.i+1),hour}}}
     }
+    if(complete&&l.boarding!=null)addLowDemand(lowDemand,l,p);
     if(complete&&current){const c=dynamic?Math.min(...capacities.filter(x=>x>0)):current.capacity;if(Number.isFinite(c)){addTail(tails,l,p,c,stopLines,true);addTail(tails,l,p,c,stopLines,false)}}
    }
    if(dynamic&&current){let worst=-1;for(let h=0;h<48;h++){const c=hourCaps[h],n=hourly[h];if(!c&&n<=EPS)continue;const u=c?n/c:Infinity;if(u>worst){worst=u;peak=n;hot=hots[h];current.capacity=c}}if(worst<0){peak=0;current.capacity=0}}
@@ -100,7 +122,8 @@ const reportDecisionModel=(()=>{
   const order={add:0,reduce:1,review:2,protect:3,schedule:4,watch:5,missing:6,keep:7};
   decisions.sort((a,b)=>order[a.action]-order[b.action]||(a.action==='reduce'?b.saving-a.saving:(b.util??-1)-(a.util??-1)));
   tails.sort((a,b)=>(a.action==='tail'?0:1)-(b.action==='tail'?0:1)||b.km-a.km);
-  return {decisions,corridors:corridors(edges),tails};
+  lowDemand.sort((a,b)=>a.band-b.band||b.km-a.km||String(a.name).localeCompare(String(b.name),'pl',{numeric:true}));
+  return {decisions,corridors:corridors(edges),tails,lowDemand};
  }
  function hotspots(snapshot){
   if(!snapshot||snapshot.stale||!Array.isArray(snapshot.flows))return null;
