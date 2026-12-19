@@ -761,10 +761,10 @@ async function balanceNetwork(routes){
  // weak lines try a separate time-window consolidation, never deleting legs.
  const noiseConsolidation=[],milpVerified={...verified};
  if(variable&&frozen&&valid){
-  for(const l of routes){const proposal=lowNoiseService.propose(l,{fleet:fleetTypes,occupancy:occ,cycleKm:cycleKm(l),service:servicePeriodModel});if(!proposal)continue;
+  for(const [i,l] of routes.entries()){const proposal=lowNoiseService.propose(l,{fleet:fleetTypes,occupancy:occ,cycleKm:cycleKm(l),service:servicePeriodModel,directionBoardings:accounting?.directionBoardings?.[i]});if(!proposal)continue;
    Object.assign(l,proposal.update);lineDiagnostics.set(l,l.diag);noiseConsolidation.push(proposal.diagnostic);
   }
-  if(noiseConsolidation.length){Object.assign(verified,measure());record('Konsolidacja znikomych potoków (okno ±1 h)',before);frequencyPlan.summary+=' · konsolidacja znikomych potoków: '+noiseConsolidation.length+' linii (godziny orientacyjne, przesiadki do sprawdzenia)';}
+  if(noiseConsolidation.length){Object.assign(verified,measure());record('Konsolidacja znikomych potoków (dobowa liczba kursów)',before);frequencyPlan.summary+=' · konsolidacja znikomych potoków: '+noiseConsolidation.length+' linii (godziny orientacyjne, przesiadki do sprawdzenia)';}
  }
  frequencyPlan.optimizer={method:variable?'fixed-demand-scheduled-v2':frozen?'fixed-demand-milp-v2':'joint-leg-milp-v1',assignmentPasses:frozen?1:2,prior,baseline,verified,solver:solved,overloaded,loss,valid,noiseConsolidation,milpVerified,accountingRecords:accounting?.records??null,lineResults:routes.map((l,i)=>({name:l.name,modelPeak:solved.linePeaks?.[i],modelBoarding:solved.lineBoardings?.[i],verifiedPeak:l.diag?.peak?.n??l.peak,verifiedBoarding:accounting?.boardings[i]??l.dailyBoardings,capacity:variable?servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ)?.capacity??0:options[i][solved.choices[i]].capacity,periodPeaks:solved.periodPeaks?.[i],noiseConsolidation:l.noiseConsolidation??null,frequency:servicePeriodModel.label(l),overloaded:overloaded.some(o=>o.line===l.name)}))};
  frequencyPlan.iterations=history;
