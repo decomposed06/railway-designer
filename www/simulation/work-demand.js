@@ -3,6 +3,9 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.workDemandModel=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
  const VERSION=3;
+ // A modal-share parameter, not a change to the generation of raw school trips.
+ const DEFAULT_SCHOOL_SHARE_FACTOR=2;
+ function schoolShareFactor(value){const n=Number(value);return Number.isFinite(n)&&n>=1.1&&n<=5?n:DEFAULT_SCHOOL_SHARE_FACTOR}
  function parseConfig(shiftsText,countsText,shareText,employees){
   const shifts=String(shiftsText).split(',').map(s=>s.trim());
   if(!shifts.length||shifts.length>24||new Set(shifts).size!==shifts.length||shifts.some(s=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(s)))throw Error('Podaj różne godziny zmian (HH:MM, oddzielone przecinkami).');
@@ -62,7 +65,14 @@
   if(same(p,f.a)&&!same(p,f.b))return 1;
   return null;
  }
- function share(f,base,local,dynamic,diagnostics={}){
+ function share(f,base,local,dynamic,diagnostics={},schoolFactor=DEFAULT_SCHOOL_SHARE_FACTOR){
+  if(f.kind==='school'){
+   // School trips use residential density in both directions, as for commuting.
+   // Older school records without the POI position still have the generated hours.
+   const h=homeIndex(f,diagnostics)??(f.hour===7?0:f.hour===14?1:null);
+   const residential=dynamic?(h===null?Math.sqrt(local(f.a)*local(f.b)):local(h===0?f.a:f.b)):base;
+   return Math.min(1,residential*schoolShareFactor(schoolFactor));
+  }
   if(f.kind==='work'){
    const override=diagnostics[f.poiId]?.transitShare;
    if(typeof override==='number'&&Number.isFinite(override)&&override>=0&&override<=100)return override/100;
@@ -84,5 +94,5 @@
   const hours=[...byHour.values()].sort((a,b)=>a.hour-b.hour);
   return {total,potential,arrivals,departure,hours,peakIn:Math.max(0,...hours.map(r=>r.potentialIn)),peakOut:Math.max(0,...hours.map(r=>r.potentialOut))};
  }
- return {VERSION,parseConfig,normalizeShifts,quotas,createShiftAllocator,homeIndex,share,stats};
+ return {VERSION,DEFAULT_SCHOOL_SHARE_FACTOR,schoolShareFactor,parseConfig,normalizeShifts,quotas,createShiftAllocator,homeIndex,share,stats};
 });
