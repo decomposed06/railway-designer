@@ -16,7 +16,7 @@ const near=(x,y)=>assert(Math.abs(x-y)<1e-6, x+' != '+y);
  const proc=spawnSync('python3',['scripts/solve-bus-corridors.py'],{input:JSON.stringify(input),encoding:'utf8'});assert.equal(proc.status,0,proc.stderr);
  const solved=JSON.parse(proc.stdout);assert(solved.ok,solved.error);assert.deepEqual(solved.choices,[0,1]);assert.equal(solved.allocations.length,1);
  done.flexibleBatches=[done.flexibleBatch];const checked=await context.model.apply(done,input,solved);
- near(checked.boardings[0],20);near(checked.boardings[1],100);near(checked.directionBoardings[0][0][8],20);near(checked.directionBoardings[1][0][8],100);near(checked.directionBoardings[1][1][8],0);near(checked.peaks[0],20);near(checked.peaks[1],100);near(done.direct,120);
+ near(checked.boardings[0],20);near(checked.boardings[1],100);near(checked.directionBoardings[0][0][8],20);near(checked.directionBoardings[1][0][8],100);near(checked.directionBoardings[1][1][8],0);near(checked.directionProtected[0][0][8],0);near(checked.directionProtected[1][0][8],100);near(checked.peaks[0],20);near(checked.peaks[1],100);near(done.direct,120);
  near(done.plans[0].diag.purposes.office,20);near(done.plans[0].diag.purposes.work,0);
  near(done.plans[1].diag.purposes.work,100);near(done.plans[1].diag.jobs.get(key(a)),100);near(done.plans[1].stopCounts[0][0],100);near(done.plans[1].stopCounts[1][1],100);
  assert.equal(done.plans[0].diag.od.size,1);assert.equal(done.plans[1].diag.od.size,1);
@@ -33,12 +33,12 @@ const near=(x,y)=>assert(Math.abs(x-y)<1e-6, x+' != '+y);
  // Transfer legs retain their baseline times and OD purpose; copies of a
  // group from separate workers must all contribute to the same allocation.
  const p0={dailyBoardings:6,stopCounts:{0:[6,0],1:[0,6]},diag:{direct:0,transfer:6,purposes:{work:6},od:new Map([[key(a)+'|'+key(b)+'|work',{a,b,kind:'work',i:0,j:1,n:6}]]),jobs:new Map([[key(a),6],[key(b),6]])},loads:Array.from({length:48},()=>new Float64Array(3))};
- p0.loads[16][0]=6;p0.loads[16][1]=-6;
+ p0.loads[16][0]=6;p0.loads[16][1]=-6;p0.diag.protectedHours=Array(48).fill(0);p0.diag.protectedHours[16]=6;
  const p1={dailyBoardings:0,stopCounts:{},diag:{direct:0,transfer:0,purposes:{},od:new Map(),jobs:new Map()},loads:Array.from({length:48},()=>new Float64Array(3))};
- const r1=context.model.recorder(),r2=context.model.recorder();for(const [r,n] of [[r1,2],[r2,4]])r.add('8|0,0,1;1,0,1',0,n,true,'work',a,b);
+ p1.diag.protectedHours=Array(48).fill(0);const r1=context.model.recorder(),r2=context.model.recorder();for(const [r,n] of [[r1,2],[r2,4]])r.add('8|0,0,1;1,0,1',0,n,true,'work',a,b);
  const second={plans:[p0,p1],flexibleBatches:[r1.finish(),r2.finish()]};
  const si={plans:[{line:0,length:2,oneWay:true,circular:false},{line:1,length:2,oneWay:true,circular:false}],groups:[[8,6,[[0,0,1],[1,0,1]]]]};
  const ss={allocations:[[0,[0,6]]],linePeaks:[0,6],lineBoardings:[0,6],boardings:6};
- await context.model.apply(second,si,ss);near(p0.diag.transfer,0);near(p1.diag.transfer,6);near(p1.loads[16][0],6);
+ const sc=await context.model.apply(second,si,ss);near(sc.directionProtected[0][0][8],0);near(sc.directionProtected[1][0][8],6);near(p0.diag.transfer,0);near(p1.diag.transfer,6);near(p1.loads[16][0],6);
  console.log('fixed demand: real worker → SciPy MILP → stop, OD, purpose, hourly load and transfer accounting OK');
 })().catch(err=>{console.error(err);process.exit(1)});
