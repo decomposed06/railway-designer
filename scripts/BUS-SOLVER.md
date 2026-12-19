@@ -121,8 +121,15 @@ karty przeglądarki nie oznacza odrzucenia. Dopiero „Zapisz” uruchamia zapis
 sieci. „Zachowaj poprzedni plan” lub Escape świadomie kończą operację bez
 zmiany częstotliwości. Nie jest to błąd solvera.
 
-W modelu stałego popytu jawny wariant awaryjny z niedoborem przechodzi
-do okna „Zapisz plan z niedoborem”. Niespójny bilans popytu, błędne
-napełnienia lub naruszenie innych ograniczeń nadal blokują zapis.
-Plan nie jest traktowany jako pojemnościowo poprawny. Nie zmieniono
-limitów czasu solverów.
+W modelu stałego popytu jawny wariant awaryjny wyłącznie z niedoborem
+pojemności nadal przechodzi do okna „Zapisz plan z niedoborem”.
+Nieoczekiwane naruszenie ograniczeń, błędne odtworzenie napełnień lub
+bilansu odrzuca plan MILP, ale nie blokuje zapisu przypisania bazowego.
+Przywracany jest poprzedni typ taboru i plan częstotliwości; zachowane
+są potoki, wejścia i wyjścia, diagnostyka oraz nieobsłużone podróże.
+Raport pokazuje różnice plan minus baza w podróżach i wsiadaniach,
+niedobory pojemności w odrzuconym planie oraz w zachowanej ofercie.
+Jeżeli odtworzenie nie zostało zakończone, raport wskazuje dostępny
+błąd grupy lub linii i nie podaje nieznanej różnicy jako zera.
+Błąd samego przypisania nadal blokuje zapis. Nie zmieniono limitów
+czasu solverów.

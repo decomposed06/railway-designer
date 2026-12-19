@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict'),m=require('../www/simulation/demand-audit.js');
+const key=p=>p[0]===0?'a':String(p[0]);
+const flows=[{a:[0,0],b:[2,0],n:100,kind:'hospital',hour:7,poiId:'H'},{a:[2,0],b:[0,0],n:100,kind:'hospital',hour:10,poiId:'H'},{a:[0,0],b:[0,1],n:50,kind:'work',hour:8},{a:[1,0],b:[3,0],n:200,kind:'work',hour:7}];
+const diagnostics={H:{name:'Mikulicz'}};
+const a=m.capture(flows,()=>.2,key,diagnostics),b=m.capture(flows.slice().reverse(),()=>.2,key,diagnostics);
+assert.equal(a.audit.raw,450);assert.equal(a.audit.potential,80);assert.equal(a.audit.local,10);assert.equal(a.audit.hospitals[0].potential,40);assert.equal(a.audit.hospitals[0].name,'Mikulicz');assert.equal(a.audit.rawId,b.audit.rawId);assert.equal(a.audit.weightedId,b.audit.weightedId);
+const c=m.capture(flows,()=>.3,key,diagnostics);assert.equal(a.audit.rawId,c.audit.rawId);assert.notEqual(a.audit.weightedId,c.audit.weightedId);assert.equal(c.audit.potential,120);
+assert.equal(m.verify(a.audit,{direct:40,changed:10,walked:20,unserved:5,lostAccess:5}).valid,true);
+const bad=m.verify(a.audit,{direct:41,changed:10,walked:20,unserved:5,lostAccess:5});assert.equal(bad.valid,false);assert.equal(bad.delta,1);
+assert.throws(()=>m.capture(flows,()=>1.1,key),/Nieprawidłowy/);
+const records=[{id:'2',n:1},{id:'1',n:3},{id:'1',n:2}];assert.deepEqual(m.stableRecords(records),m.stableRecords(records.slice().reverse()));
+console.log('demand audit: independent input, same-cell exclusion, order-independent ID, modal share changes, hospital totals and signed conservation check OK');

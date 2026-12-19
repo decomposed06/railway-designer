@@ -53,3 +53,19 @@ assert(document.body.textContent.includes('Linie wymagające wzmocnienia'));
 assert(document.body.textContent.includes('Plan z niedoborem'));
 assert(document.body.textContent.includes('Brakuje os./h/kier.'));
 console.log('report UI: saved scheduled overload and deficit breakdown OK');
+
+report.optimizer={method:'fixed-demand-scheduled-v2',valid:false,rejected:true,solver:{},prior:{cost:10,buses:1},baseline:{served:100,boardings:120},verified:{cost:10,buses:1,served:100,boardings:120},failure:{reason:'Błąd bilansu',candidate:{served:98,boardings:123},deltaServed:-2,deltaBoardings:3,overloaded:[{line:'14',peak:40,capacity:30,extra:10,hour:8,direction:0}]},overloaded:[],lineResults:[]};
+api.openNetworkReport();
+assert(document.body.textContent.includes('Optymalizacja taboru nieudana'));
+assert(document.body.textContent.includes('-2.000'));
+assert(document.body.textContent.includes('+3.000'));
+assert(document.body.textContent.includes('Niedobór pojemności w odrzuconym planie'));
+assert(document.body.textContent.includes('Zachowany plan – stan po przeliczeniu'));
+console.log('report UI: rejected MILP, signed balance deltas and separate capacity shortage OK');
+
+report.demandAudit={version:1,sourceDate:'2026-12-18T23:00:00Z',rawId:'raw123',weightedId:'weighted123',raw:500,potential:100,local:10,delta:0,valid:true,purposes:[{kind:'hospital',potential:40}],hospitals:[{id:'H',name:'Mikulicz',potential:40}]};
+api.openNetworkReport();
+assert(document.body.textContent.includes('Kontrola popytu'));
+assert(document.body.textContent.includes('weighted123'));
+assert(document.body.textContent.includes('Mikulicz'));
+console.log('report UI: independent demand audit and hospital totals OK');
