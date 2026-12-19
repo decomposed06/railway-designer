@@ -57,14 +57,35 @@ console.log('low noise: accepted capacity fallback isolates overloaded lines; re
 const schoolRows=Array.from({length:24},(_,h)=>row(h===7?1:h===9?5:h===14?2:0)),schoolBoards=schoolRows.map(r=>r[0]);
 const protected7=Array.from({length:24},(_,h)=>h===7?1:0);
 const free=m.bundle(schoolRows,schoolBoards,22.5);assert.deepEqual(free.departures,[9]);
-const school=m.bundle(schoolRows,schoolBoards,22.5,11,protected7);assert.deepEqual(school.departures,[7]);assert.deepEqual(school.mapping[7],[{to:7,share:1}]);
+const school=m.bundle(schoolRows,schoolBoards,22.5,11,protected7,protected7);assert.deepEqual(school.departures,[7]);assert.deepEqual(school.mapping[7],[{to:7,share:1}]);
 const twice=protected7.slice();twice[14]=1;
-const two=m.bundle(schoolRows,schoolBoards,22.5,11,twice);assert.deepEqual(two.departures,[7,14]);assert.deepEqual(two.mapping[14],[{to:14,share:1}]);assert.equal(two.departureBoardings.reduce((a,b)=>a+b,0),8);
-assert.equal(m.bundle(schoolRows,schoolBoards,22.5,1,twice),null);
+const two=m.bundle(schoolRows,schoolBoards,22.5,11,twice,twice);assert.deepEqual(two.departures,[7,14]);assert.deepEqual(two.mapping[14],[{to:14,share:1}]);assert.equal(two.departureBoardings.reduce((a,b)=>a+b,0),8);
+assert.equal(m.bundle(schoolRows,schoolBoards,22.5,1,twice,twice),null);
 const full=Array.from({length:24},(_,h)=>row(h===7?23:0));assert.equal(m.bundle(full,full.map(r=>r[0]),22.5,11,protected7),null);
 const otherProtected=Array.from({length:24},(_,h)=>h===14?1:0);
 const schoolLine={...line,dailyBoardings:16,diag:{...line.diag,purposes:{school:2}},loads:schoolRows.flatMap(r=>[r.slice(),r.slice()])};
-const schoolCfg={...cfg,directionBoardings:[schoolBoards,schoolBoards],directionProtected:[protected7,otherProtected]};
+const schoolCfg={...cfg,directionBoardings:[schoolBoards,schoolBoards],directionProtected:[protected7,otherProtected],directionSchool:[protected7,otherProtected]};
 const schoolPlan=m.propose(schoolLine,schoolCfg);assert(schoolPlan);assert.deepEqual(schoolPlan.update.servicePlan.departures,[[7],[14]]);assert.deepEqual(schoolPlan.diagnostic.protectedHours,[[7],[14]]);
 assert.equal(m.propose(schoolLine,{...schoolCfg,directionProtected:undefined}),null);
 console.log('protected demand: original school/work hours, additional courses when required, reject impossible capacity');
+
+// Regression: tiny protected demand cannot create a separate course, even
+// when it occurs in many hours; the one-passenger school hour must remain.
+const tinyRows=Array.from({length:24},(_,h)=>row(h===7?4:h===14?3:.1));
+const tinyBoards=tinyRows.map(r=>r[0]);
+const tinyProtected=Array.from({length:24},(_,h)=>h===7?1:h===14?.9:.00035);
+const tiny=m.bundle(tinyRows,tinyBoards,22.5,11,tinyProtected,protected7);
+assert(tiny);assert.deepEqual(tiny.departures,[7]);assert.deepEqual(tiny.requiredHours,[7]);
+assert(Math.abs(tiny.total-tinyBoards.reduce((a,b)=>a+b,0))<1e-8);
+assert(Math.abs(tiny.departureBoardings.reduce((a,b)=>a+b,0)-tiny.total)<1e-8);
+assert.equal(tiny.mapping[6][0].to,7);
+for(let k=0;k<tinyRows[0].length;k++)assert(Math.abs(tinyRows.reduce((n,r)=>n+r[k],0)-tiny.shifted.reduce((n,r)=>n+r[k],0))<1e-8);
+const extraRows=tinyRows.map((r,h)=>h===14?row(5):r),extraBoards=extraRows.map(r=>r[0]);
+const ret=tinyProtected.slice();ret[14]=5;
+assert.deepEqual(m.bundle(extraRows,extraBoards,22.5,11,ret,protected7).departures,[7,14]);
+ret[14]=4.9;
+assert.deepEqual(m.bundle(extraRows,extraBoards,22.5,11,ret,protected7).departures,[7]);
+assert.equal(m.MIN_PROTECTED_HOURLY,5);
+assert.equal(schoolPlan.diagnostic.minimumProtectedHourly,5);
+assert.deepEqual(schoolPlan.diagnostic.protectedHourly,[protected7,otherProtected]);
+console.log('low noise: fractional protected trips retain demand but not separate courses; school anchor retained; additional threshold five');
