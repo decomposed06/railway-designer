@@ -18,6 +18,16 @@
  function limits(l){const p=l.servicePlan;if(sparse(p))return {max:0,min:0,off:true};if(!valid(p)){const n=Number(l.interval)||0;return {max:n,min:n,off:false}}
   const hours=Array.from({length:24},(_,h)=>at(l,h)),active=hours.filter(v=>v>0);return {max:active.length?Math.max(...active):0,min:active.length?Math.min(...active):0,off:hours.some(v=>!v)};
  }
+ // Social frequencies are descriptive on longer lines, not a reconstruction warning.
+ function matomiStatus(l,walk){
+  const p=l.servicePlan;let interval=limits(l).min;
+  if(sparse(p)){
+   const gaps=p.departures.flatMap(ds=>ds.slice(1).map((h,i)=>(h-ds[i])*60));
+   interval=gaps.length?Math.min(...gaps):courses(l)>0?Infinity:0;
+  }
+  const violation=Number.isFinite(walk)&&walk>=0&&interval>walk;
+  return {violation,social:violation&&Number(l.km)>4,warning:violation&&!(Number(l.km)>4),walk:Number.isFinite(walk)?walk:null,interval:Number.isFinite(interval)?interval:null};
+ }
  function courses(l){return sparse(l.servicePlan)?l.servicePlan.departures.reduce((n,ds)=>n+ds.length,0):null}
  function label(l){const p=l.servicePlan;if(sparse(p))return courses(l)?p.departures.map(ds=>ds.length).join('/')+' kursy/dobę':'bez kursów';if(!valid(p))return (Number(l.interval)||0)+' min';const {max,min}=limits(l);return !min?'bez kursów':(max===min?String(min):max+'/'+min)+' min'}
  function departureLabel(l){const p=l.servicePlan;return sparse(p)?p.departures.map((ds,d)=>(d?'B → A: ':'A → B: ')+(ds.map(h=>String(h).padStart(2,'0')+':00').join(', ')||'—')).join(' · '):''}
@@ -39,5 +49,5 @@
  function fleet(l,cycle){if(sparse(l.servicePlan))return Math.max(0,...Array.from({length:24},(_,h)=>fleetAt(l,cycle,h)));const n=limits(l).min;return n>0?Math.ceil(cycle/n):0}
  function vehicleKm(l,cycleKm,legacyHours=18,lengths=null){if(sparse(l.servicePlan)){const ds=l.servicePlan.departures;return ds.reduce((n,h,d)=>n+h.length*(Number.isFinite(lengths?.[d])?lengths[d]:cycleKm/ds.length),0)}if(!valid(l.servicePlan))return l.interval>0?cycleKm*legacyHours*60/l.interval:0;return Array.from({length:24},(_,h)=>at(l,h)).reduce((n,i)=>n+(i>0?cycleKm*60/i:0),0)}
  function cost(l,cycleKm,t,hours=null){if(!t)return 0;if(sparse(l.servicePlan))return courses(l)/l.servicePlan.departures.length*(Math.ceil((cycleKm/25*60+10)/60)*(1+.25*t.cost)+cycleKm*t.cost/25);let v=0;for(let h=0;h<24;h++){if(!valid(l.servicePlan)&&hours&&hours[h]<0)continue;const i=at(l,h);if(i>0)v+=Math.ceil((cycleKm/25*60+10)/i)*(1+.25*t.cost)+cycleKm*60/i*t.cost/25}return v}
- return {TACTS,MAX_SINGLE,masks,sparse,valid,at,limits,label,departureLabel,hourLabel,courses,peakHours,hourRanges,automaticFleet,fleetAllowed,capacity,worst,fleetAt,fleet,vehicleKm,cost};
+ return {TACTS,MAX_SINGLE,masks,sparse,valid,at,limits,matomiStatus,label,departureLabel,hourLabel,courses,peakHours,hourRanges,automaticFleet,fleetAllowed,capacity,worst,fleetAt,fleet,vehicleKm,cost};
 });

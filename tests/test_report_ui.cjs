@@ -75,3 +75,7 @@ assert(lowSection);const lowSelect=descendants(lowSection,e=>e.tagName==='SELECT
 const lowCard=cards.find(e=>e.textContent.includes('Odcinki ze znikomym potokiem'));lowCard.onclick();assert(lowSection.scrolled);
 assert(descendants(lowSection,e=>e.tagName==='BUTTON'&&e.textContent.includes('Przystanek')).length>0);
 console.log('report UI: low demand table, threshold and navigation OK');
+
+report.rows[0].matomi={social:true,warning:false,violation:true};
+api.openNetworkReport();assert(document.body.textContent.includes('Częstotliwość socjalna'));
+console.log('report UI: social frequency label OK');
