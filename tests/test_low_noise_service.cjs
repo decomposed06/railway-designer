@@ -68,3 +68,21 @@ const schoolCfg={...cfg,directionBoardings:[schoolBoards,schoolBoards],direction
 const schoolPlan=m.propose(schoolLine,schoolCfg);assert(schoolPlan);assert.deepEqual(schoolPlan.update.servicePlan.departures,[[7],[14]]);assert.deepEqual(schoolPlan.diagnostic.protectedHours,[[7],[14]]);
 assert.equal(m.propose(schoolLine,{...schoolCfg,directionProtected:undefined}),null);
 console.log('protected demand: original school/work hours, additional courses when required, reject impossible capacity');
+
+// Regression: tiny protected demand cannot create a separate course, even
+// when it occurs in many hours; the one-passenger school hour must remain.
+const tinyRows=Array.from({length:24},(_,h)=>row(h===7?4:h===14?3:.1));
+const tinyBoards=tinyRows.map(r=>r[0]);
+const tinyProtected=Array.from({length:24},(_,h)=>h===7?1:h===14?.9:.00035);
+const tiny=m.bundle(tinyRows,tinyBoards,22.5,11,tinyProtected);
+assert(tiny);assert.deepEqual(tiny.departures,[7]);assert.deepEqual(tiny.requiredHours,[7]);
+assert(Math.abs(tiny.total-tinyBoards.reduce((a,b)=>a+b,0))<1e-8);
+assert(Math.abs(tiny.departureBoardings.reduce((a,b)=>a+b,0)-tiny.total)<1e-8);
+assert.equal(tiny.mapping[6][0].to,7);
+for(let k=0;k<tinyRows[0].length;k++)assert(Math.abs(tinyRows.reduce((n,r)=>n+r[k],0)-tiny.shifted.reduce((n,r)=>n+r[k],0))<1e-8);
+const ret=tinyProtected.slice();ret[14]=1;
+assert.deepEqual(m.bundle(tinyRows,tinyBoards,22.5,11,ret).departures,[7,14]);
+assert.equal(m.MIN_PROTECTED_HOURLY,1);
+assert.equal(schoolPlan.diagnostic.minimumProtectedHourly,1);
+assert.deepEqual(schoolPlan.diagnostic.protectedHourly,[protected7,otherProtected]);
+console.log('low noise: fractional protected trips retain demand but not separate courses; threshold exactly one');
