@@ -1262,7 +1262,7 @@ function sidebarSection(title){const section=document.createElement('section'),h
 function sidebarBox(title){const d=document.createElement('details'),h=document.createElement('summary');h.textContent=title;d.append(h);d.style.cssText='margin:6px 0;padding:6px;border:1px solid #8885;border-radius:5px';return d}
 const citySection=sidebarSection('Model miasta'),cityBox=sidebarBox('Dane i generatory ruchu');
 for(const el of [...sidebar.children])if(el!==panel&&el!==network){if(el.tagName==='H2'&&el.textContent==='Model miasta')el.remove();else cityBox.append(el)}
-cityBox.append(workStatus,manualButton,manualInfo,clearManualFocus);citySection.append(cityBox);
+cityBox.append(workStatus,manualButton,manualInfo,clearManualFocus,medicalButton,medicalStatus);citySection.append(cityBox);
 const simBox=sidebarBox('Parametry symulacji');for(const i of Object.values(inputs))simBox.append(i.parentElement);
 const walkingBox=sidebarBox('Dostępność piesza przystanków'),walkingLabel=document.createElement('label'),walkingNote=document.createElement('small'),walkingReset=document.createElement('button');
 walkingLabel.append('Odległość (m) : dostępność (%), kolejne punkty',walkingCurve);
@@ -1283,7 +1283,7 @@ const statsSection=sidebarSection('Statystyki'),statsBox=sidebarBox('Wyniki i fi
 statsBox.append(hour,info,filter,ml,al,direction,area,clear,chart,rl,reportButton,fleetSummary,gapInfo);statsSection.append(statsBox);
 const ioSection=sidebarSection('Import / Eksport'),ioBox=sidebarBox('Pliki i zapis projektu');ioBox.append(csv,exportDemand,exportSvg,exportBook,exportMissed,projectExport,projectImport,publishNetwork,syncStatus,retrySave,backupSave,savedStatus);ioSection.append(ioBox);
 const linesSection=sidebarSection('Linie');linesSection.append(newLine,filterBox,listDetails,stopFilterLabel,stopCountLabel,bulkRemove);
-const simHeading=panel.querySelector('h2');simHeading.textContent='Symulacja podróży';panel.append(simBox,medicalButton,medicalStatus,preschoolStatus,officeStatus,run);run.textContent='Generuj potoki';
+const simHeading=panel.querySelector('h2');simHeading.textContent='Symulacja podróży';panel.append(simBox,preschoolStatus,officeStatus,run);run.textContent='Generuj potoki';
 network.querySelector('h2').textContent='Projekt sieci';const netBox=sidebarBox('Parametry i narzędzia sieci');for(const el of [...network.children])if(el.tagName!=='H2'&&el!==generate&&el!==recalcFreq&&el!==balanceMode&&el!==status)netBox.append(el);const balanceLabel=document.createElement('label');balanceLabel.textContent='Model przeliczania sieci';balanceMode.style.cssText='display:block;width:100%;margin-top:4px;box-sizing:border-box';balanceLabel.append(balanceMode);network.append(netBox,generate,balanceLabel,recalcFreq,status);generate.textContent='Generuj sieć';recalcFreq.textContent='Przelicz sieć';
 sidebar.append(citySection,panel,network,linesSection,statsSection,ioSection);
 for(const b of [run,generate,recalcFreq])b.style.cssText+=';width:100%;font-weight:bold;margin-top:8px';
