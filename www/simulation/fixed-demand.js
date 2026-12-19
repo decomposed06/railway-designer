@@ -62,6 +62,17 @@ const fixedDemandModel=(()=>{
    }
   }
   for(const id of allocated.keys())if(!close(seen.get(id)||0,groups[id][1]))throw mismatch('Niepełne odtworzenie wspólnej relacji MILP',groups[id][1],seen.get(id)||0,{group:id,hour:groups[id][0]});
+  // Exact hourly boardings per direction, including exclusive legs. This is
+  // needed for sparse service: net load differences alone undercount boardings.
+  const directionBoardings=solved.lineBoardings.map(()=>[Array(24).fill(0),Array(24).fill(0)]);
+  for(const [id,[h,n,alts]] of groups.entries()){
+   const shares=alts.length===1?[1]:allocated.get(id);
+   if(!shares)throw Error('Brak rozdziału przy liczeniu wsiadań kierunkowych');
+   for(let j=0;j<alts.length;j++){
+    const [p,i,k]=alts[j],meta=input.plans[p],d=meta.directionIndex??(meta.circular||i<k?0:1);
+    directionBoardings[meta.line][d][h]+=n*shares[j];
+   }
+  }
   // Independently check all reconstructed stop and hourly occupancies against
   // the solver's predicted line peaks and boarding totals, before publishing.
   const peaks=solved.linePeaks.map(()=>0),boardings=solved.lineBoardings.map(()=>0);
@@ -79,11 +90,15 @@ const fixedDemandModel=(()=>{
    for(const load of p.loads){let sum=0;for(let j=0;j<load.length;j++){sum+=load[j];if(j<meta.length-1)peaks[line]=Math.max(peaks[line],clean(sum));else if(!close(sum,0))throw mismatch('Pasażerowie pozostali na końcu odcinka MILP',0,sum,{line,plan:i})}}
   }
   for(const [line,n] of peaks.entries())if(!close(n,solved.linePeaks[line]))throw mismatch('Niezgodny szczyt MILP',solved.linePeaks[line],n,{line});
-  for(const [line,n] of boardings.entries())if(!close(n,solved.lineBoardings[line]))throw mismatch('Niezgodne wsiadania linii MILP',solved.lineBoardings[line],n,{line});
+  for(const [line,n] of boardings.entries()){
+   if(!close(n,solved.lineBoardings[line]))throw mismatch('Niezgodne wsiadania linii MILP',solved.lineBoardings[line],n,{line});
+   const directional=directionBoardings[line].flat().reduce((a,b)=>a+b,0);
+   if(!close(n,directional))throw mismatch('Niezgodne wsiadania kierunkowe MILP',n,directional,{line});
+  }
   if(!close(boardings.reduce((n,v)=>n+v,0),solved.boardings))throw mismatch('Niezgodna suma wejść MILP',solved.boardings,boardings.reduce((n,v)=>n+v,0));
   await tick('Sprawdzono bilans pasażerów i napełnienia',totalRecords,totalRecords);
   result.flexibleBatches=null;
-  return {peaks,boardings,records:totalRecords};
+  return {peaks,boardings,directionBoardings,records:totalRecords};
  }
  return {recorder,apply};
 })();
