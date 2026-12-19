@@ -5,12 +5,49 @@
  const EPS=1e-5,LOAD_THRESHOLD=.5,REFERENCE_INTERVAL=120,SEAT_SHARE=.75;
  const threshold=cap=>cap*LOAD_THRESHOLD*60/REFERENCE_INTERVAL;
  function peak(row){let sum=0,m=0;for(const x of row){if(!Number.isFinite(x))return null;sum+=x;if(sum<-EPS)return null;m=Math.max(m,sum);}return Math.abs(sum)<=EPS?m:null;}
- function bundle(rows,boardings,capacity,maxSingle=11){
+ // Reserve the original boarding hour for all school/work demand. Because
+ // the saved loads are aggregated by hour, retain the whole hour (not just
+ // its protected fraction). Extra departure hours are added if necessary.
+ function anchored(rows,boardings,capacity,protectedHours,count){
+  const anchors=protectedHours.flatMap((n,h)=>n>EPS?[h]:[]);
+  if(anchors.some(h=>boardings[h]>capacity+EPS))return null;
+  const departures=anchors.slice();
+  while(departures.length<count){
+   let best=-1,score=-1;
+   for(let h=0;h<24;h++)if(!departures.includes(h)){
+    const value=boardings[h]*Math.min(...departures.map(x=>Math.abs(x-h)));
+    if(value>score){best=h;score=value}
+   }
+   if(best<0)return null;departures.push(best);
+  }
+  departures.sort((a,b)=>a-b);
+  const batches=departures.map(h=>({hour:h,parts:[],boarding:0,load:Array(rows[0].length).fill(0)}));
+  const add=(b,h,n)=>{const share=n/boardings[h];b.boarding+=n;b.parts.push({from:h,share,boarding:n});for(let k=0;k<b.load.length;k++)b.load[k]+=rows[h][k]*share};
+  for(const h of anchors)add(batches.find(b=>b.hour===h),h,boardings[h]);
+  for(let h=0;h<24;h++)if(boardings[h]>0&&!anchors.includes(h)){
+   let remaining=boardings[h];
+   for(const b of batches.slice().sort((a,b)=>Math.abs(a.hour-h)-Math.abs(b.hour-h)||a.hour-b.hour)){
+    const take=Math.min(remaining,Math.max(0,capacity-b.boarding));if(take<=0)continue;
+    add(b,h,take);remaining-=take;if(remaining<=0)break;
+   }
+   if(remaining>EPS)return null;
+   // Do not discard even a floating-point residue.
+   if(remaining>0)add(batches.reduce((a,b)=>a.boarding<b.boarding?a:b),h,remaining);
+  }
+  return {batches,departures};
+ }
+ function bundle(rows,boardings,capacity,maxSingle=11,protectedHours=Array(24).fill(0)){
   if(rows.length!==24||boardings?.length!==24||!rows[0]?.length||rows.some(r=>r?.length!==rows[0].length)||!boardings.every(n=>Number.isFinite(n)&&n>=0)||!(capacity>0))return null;
   const peaks=rows.map(peak);if(peaks.some((p,h)=>p===null||p>boardings[h]+EPS))return null;
-  const total=boardings.reduce((a,b)=>a+b,0),count=Math.ceil(total/capacity);
+  if(protectedHours?.length!==24||protectedHours.some((n,h)=>!Number.isFinite(n)||n<0||n>boardings[h]+EPS))return null;
+  const total=boardings.reduce((a,b)=>a+b,0),requiredHours=protectedHours.flatMap((n,h)=>n>EPS?[h]:[]),count=Math.max(Math.ceil(total/capacity),requiredHours.length);
   if(count>maxSingle)return null;
-  const target=count?total/count:0,batches=Array.from({length:count},()=>({parts:[],boarding:0,load:Array(rows[0].length).fill(0)}));
+  let batches,departures;
+  if(requiredHours.length){
+   const fixed=anchored(rows,boardings,capacity,protectedHours,count);if(!fixed)return null;
+   ({batches,departures}=fixed);
+  }else{
+  const target=count?total/count:0;batches=Array.from({length:count},()=>({parts:[],boarding:0,load:Array(rows[0].length).fill(0)}));
   let j=0,cumulative=0;
   // Divide chronologically into balanced, capacity-limited trips. Fractional
   // demand at a boundary can be split proportionally; no OD or leg is deleted.
@@ -38,14 +75,18 @@
    dp[i][h]=best;
   }
   if(!dp[0][0])return null;
-  const departures=dp[0][0].hours,shifted=rows.map(r=>Array(r.length).fill(0)),mapping=Array.from({length:24},(_,h)=>[{to:h,share:1}]);
+  departures=dp[0][0].hours;
+  }
+  if(batches.some(b=>!(b.boarding>0)||b.boarding>capacity+EPS||peak(b.load)===null||peak(b.load)>capacity+EPS))return null;
+  const shifted=rows.map(r=>Array(r.length).fill(0)),mapping=Array.from({length:24},(_,h)=>[{to:h,share:1}]);
   for(let h=0;h<24;h++)if(boardings[h]>0)mapping[h]=[];
   for(let i=0;i<count;i++)for(const p of batches[i].parts)mapping[p.from].push({to:departures[i],share:p.share});
   for(let h=0;h<24;h++)for(const {to,share} of mapping[h])for(let k=0;k<rows[h].length;k++)shifted[to][k]+=rows[h][k]*share;
+  if(requiredHours.some(h=>mapping[h].some(p=>p.to!==h)||Math.abs(mapping[h].reduce((n,p)=>n+p.share,0)-1)>EPS))return null;
   if(shifted.some((r,h)=>{const p=peak(r);return p===null||p>(departures.includes(h)?capacity:0)+EPS}))return null;
   for(let k=0;k<rows[0].length;k++)if(Math.abs(rows.reduce((n,r)=>n+r[k],0)-shifted.reduce((n,r)=>n+r[k],0))>EPS)return null;
   let moved=0,maxShift=0;for(let h=0;h<24;h++)if(boardings[h]>0){let changed=false;for(const {to,share} of mapping[h])if(share>0&&to!==h){changed=true;maxShift=Math.max(maxShift,Math.abs(to-h));}if(changed)moved++;}
-  return {shifted,mapping,departures,originalPeaks:peaks,peaks:shifted.map(peak),moved,maxShift,total,departureBoardings:batches.map(b=>b.boarding)};
+  return {shifted,mapping,departures,originalPeaks:peaks,requiredHours,peaks:shifted.map(peak),moved,maxShift,total,departureBoardings:batches.map(b=>b.boarding)};
  }
  function remap(loads,dirs,maps){
   const next=loads.map(r=>Array(r.length).fill(0));
@@ -54,12 +95,17 @@
   }
   return next;
  }
- function propose(line,{fleet,occupancy,cycleKm,service,directionBoardings}){
+ function propose(line,{fleet,occupancy,cycleKm,service,directionBoardings,directionProtected}){
   const t=fleet.mini;if(!t||!service.valid(line.servicePlan)||!Number.isFinite(line.dailyBoardings)||!(occupancy>0&&occupancy<=1)||(!service.automaticFleet(line)&&line.vehicleMode!=='mini'))return null;
   const dirs=line.circular||line.oneWay?1:2,split=Array.isArray(line.directionVariants)&&line.directionVariants.length>0;
   if(split&&line.directionResults?.length!==dirs||line.loads?.length!==48||directionBoardings?.length!==2)return null;
   if(directionBoardings.some(row=>row?.length!==24||row.some(n=>!Number.isFinite(n)||n<0)))return null;
   if(dirs===1&&directionBoardings[1].some(n=>n>EPS))return null;
+  const protectedTotal=(line.diag?.purposes?.school||0)+(line.diag?.purposes?.work||0);
+  if(!directionProtected){if(protectedTotal>EPS)return null;directionProtected=[Array(24).fill(0),Array(24).fill(0)]}
+  if(directionProtected.length!==2||directionProtected.some((r,d)=>r?.length!==24||r.some((n,h)=>!Number.isFinite(n)||n<0||n>directionBoardings[d][h]+EPS)))return null;
+  if(Math.abs(directionProtected.flat().reduce((a,b)=>a+b,0)-protectedTotal)>Math.max(EPS,protectedTotal*1e-8))return null;
+
   const cap=t.capacity*Math.min(SEAT_SHARE,occupancy),parts=[];
   const total=directionBoardings.flat().reduce((a,b)=>a+b,0);
   // A rounded displayed count is not used to compute service.
@@ -70,7 +116,7 @@
    const rows=Array.from({length:24},(_,h)=>loads[2*h+(split?0:d)]);
    const peaks=rows.map(peak);
    if(peaks.some(p=>p===null||p>=threshold(t.capacity)))return null;
-   const b=bundle(rows,directionBoardings[d],cap,service.MAX_SINGLE);
+   const b=bundle(rows,directionBoardings[d],cap,service.MAX_SINGLE,directionProtected[d]);
    if(!b)return null;parts.push(b);
   }
   const plan={version:2,mode:'sparse',departures:parts.map(p=>p.departures)};
@@ -86,7 +132,7 @@
   for(let d=0;d<dirs;d++)for(let h=0;h<24;h++){
    const row=parts[d].shifted[h];let n=0;for(let i=0;i<row.length-1;i++){n+=row[i];if(!hot||n>hot.n)hot={n,h,dir:d,i:split&&d?Math.round((1-i/Math.max(1,row.length-2))*(line.path.length-1)):i};}
   }
-  const diagnostic={version:2,name:String(line.name),boarding:total,transfer:line.diag?.transfer??null,before:service.label(line),after:service.label(candidate),beforeBuses,buses,beforeCost:oldCost,cost,mapping,originalHours:parts.map(p=>p.originalPeaks),directionBoardings:parts.map(p=>p.total),departureBoardings:parts.map(p=>p.departureBoardings),movedHours:parts.reduce((n,p)=>n+p.moved,0),departures:plan.departures,maxShift:Math.max(...parts.map(p=>p.maxShift)),capacity:cap,threshold:threshold(t.capacity)};
+  const diagnostic={version:2,name:String(line.name),boarding:total,transfer:line.diag?.transfer??null,before:service.label(line),after:service.label(candidate),beforeBuses,buses,beforeCost:oldCost,cost,mapping,originalHours:parts.map(p=>p.originalPeaks),directionBoardings:parts.map(p=>p.total),protectedHours:parts.map(p=>p.requiredHours),protectedBoardings:directionProtected.map(r=>r.reduce((n,v)=>n+v,0)),departureBoardings:parts.map(p=>p.departureBoardings),movedHours:parts.reduce((n,p)=>n+p.moved,0),departures:plan.departures,maxShift:Math.max(...parts.map(p=>p.maxShift)),capacity:cap,threshold:threshold(t.capacity)};
   const update={vehicleType:'mini',interval:120,servicePlan:plan,loads,diag:{...line.diag,hours,peak:hot},peak:Math.ceil(Math.max(0,hot?.n||0)-1e-8),hourly:hours.map(x=>Math.round(Math.max(...x))),buses,noiseConsolidation:diagnostic};
   if(split)update.directionResults=directionResults;
   if(service.worst({...line,...update},cap)?.overloaded)return null;

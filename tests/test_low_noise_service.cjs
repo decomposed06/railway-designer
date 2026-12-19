@@ -52,3 +52,19 @@ assert.equal(attempt(false,false).noiseConsolidation.length,0);
 assert.equal(attempt(false,true,false).noiseConsolidation.length,0);
 assert.equal(attempt(false,true,true,false).noiseConsolidation.length,0);
 console.log('low noise: accepted capacity fallback isolates overloaded lines; rejects other invalid plans');
+
+// A 7:00 school leg previously moved to a weighted median at 9:00 or later.
+const schoolRows=Array.from({length:24},(_,h)=>row(h===7?1:h===9?5:h===14?2:0)),schoolBoards=schoolRows.map(r=>r[0]);
+const protected7=Array.from({length:24},(_,h)=>h===7?1:0);
+const free=m.bundle(schoolRows,schoolBoards,22.5);assert.deepEqual(free.departures,[9]);
+const school=m.bundle(schoolRows,schoolBoards,22.5,11,protected7);assert.deepEqual(school.departures,[7]);assert.deepEqual(school.mapping[7],[{to:7,share:1}]);
+const twice=protected7.slice();twice[14]=1;
+const two=m.bundle(schoolRows,schoolBoards,22.5,11,twice);assert.deepEqual(two.departures,[7,14]);assert.deepEqual(two.mapping[14],[{to:14,share:1}]);assert.equal(two.departureBoardings.reduce((a,b)=>a+b,0),8);
+assert.equal(m.bundle(schoolRows,schoolBoards,22.5,1,twice),null);
+const full=Array.from({length:24},(_,h)=>row(h===7?23:0));assert.equal(m.bundle(full,full.map(r=>r[0]),22.5,11,protected7),null);
+const otherProtected=Array.from({length:24},(_,h)=>h===14?1:0);
+const schoolLine={...line,dailyBoardings:16,diag:{...line.diag,purposes:{school:2}},loads:schoolRows.flatMap(r=>[r.slice(),r.slice()])};
+const schoolCfg={...cfg,directionBoardings:[schoolBoards,schoolBoards],directionProtected:[protected7,otherProtected]};
+const schoolPlan=m.propose(schoolLine,schoolCfg);assert(schoolPlan);assert.deepEqual(schoolPlan.update.servicePlan.departures,[[7],[14]]);assert.deepEqual(schoolPlan.diagnostic.protectedHours,[[7],[14]]);
+assert.equal(m.propose(schoolLine,{...schoolCfg,directionProtected:undefined}),null);
+console.log('protected demand: original school/work hours, additional courses when required, reject impossible capacity');
