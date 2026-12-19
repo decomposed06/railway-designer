@@ -237,6 +237,7 @@ function openNetworkReport(){
   const signed=n=>Number.isFinite(n)?(n>=0?'+':'')+n.toFixed(3):'—';
   rptSimple(sec,['Wskaźnik','Poprzednio','Teraz','Różnica'],[
    ['Wszystkie podróże',rptNum(prev?.raw),rptNum(cur.raw),prev?signed(cur.raw-prev.raw):'—'],
+   ['Mnożnik udziału KZ uczniów',prev?.schoolShareMultiplier??'—',cur.schoolShareMultiplier??'—','—'],
    ['Potencjalny popyt KZ (między komórkami)',rptNum(prev?.potential),rptNum(cur.potential),prev?signed(cur.potential-prev.potential):'—'],
    ['Popyt wewnątrz komórki (pominięty)',rptNum(prev?.local),rptNum(cur.local),prev?signed(cur.local-prev.local):'—'],
    ['Bilans przypisania (wynik − wejście)',prev?signed(prev.delta):'—',signed(cur.delta),'—']

@@ -27,3 +27,34 @@ d.j.transitShare=0;assert.equal(share(out),0);
 d.j.transitShare=25;assert.equal(share(out),.25);assert.equal(m.share(back,.08,local,false,d),.25);
 const stats=m.stats([out,back],share,d);assert.equal(stats.total,200);assert.equal(stats.potential,50);assert.equal(stats.peakIn,25);assert.equal(stats.peakOut,25);assert.equal(stats.hours[0].hour,5);assert.equal(stats.hours[1].hour,14);
 console.log('work demand: exact shift quotas, home-based share, explicit overrides and hourly diagnostic OK');
+
+// School modal share is higher, tied to the same residence in both directions,
+// and capped at 100%; it never changes the raw journey counts or work override.
+const pupilOut={...out,kind:'school',poiId:'s',workHome:undefined,hour:7};
+const pupilBack={...pupilOut,a:job,b:home,hour:14};
+const schoolDiag={s:{position:job,transitShare:5},j:d.j};
+assert.equal(m.share(pupilOut,.2,local,false,schoolDiag),.4);
+assert.equal(m.share(pupilBack,.2,local,false,schoolDiag),.4);
+assert.equal(m.share(pupilOut,.2,local,true,schoolDiag),.48);
+assert.equal(m.share(pupilBack,.2,local,true,schoolDiag),.48);
+assert.equal(m.share(pupilBack,.2,local,true,{}),.48);
+assert.equal(m.share(pupilOut,.8,local,false,schoolDiag),1);
+assert.equal(m.share(pupilOut,.2,()=>.8,true,schoolDiag),1);
+assert(Math.abs(m.share(pupilOut,.2,local,false,schoolDiag,1.5)-.3)<1e-12);
+assert.equal(m.share(out,.2,local,false,schoolDiag,3),.25);
+assert.equal(m.share({...pupilOut,kind:'kindergarten'},.2,local,false,schoolDiag,3),.2);
+assert.equal(m.share({...pupilOut,kind:'shop'},.2,local,true,schoolDiag,3),Math.sqrt(.24*.02));
+assert.equal(m.schoolShareFactor(''),2);
+assert.equal(m.schoolShareFactor(-1),2);
+assert.equal(m.schoolShareFactor('2.5'),2.5);
+const audit=require('../www/simulation/demand-audit.js');
+const records=[pupilOut,pupilBack,out,back];
+const capture=factor=>audit.capture(records,f=>m.share(f,.2,local,false,schoolDiag,factor),p=>p.join(','),schoolDiag);
+const a=capture(1.5),b=capture(2);
+assert.equal(a.audit.rawId,b.audit.rawId);
+assert.notEqual(a.audit.weightedId,b.audit.weightedId);
+assert.equal(b.audit.raw,400);
+assert.equal(b.audit.purposes.find(p=>p.kind==='school').potential,80);
+assert.equal(b.audit.purposes.find(p=>p.kind==='work').potential,50);
+assert.equal(b.weighted[0].n,b.weighted[1].n);
+console.log('school demand: adjustable higher modal share, symmetric weighting and audit OK');
