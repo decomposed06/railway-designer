@@ -31,3 +31,11 @@ assert.equal(m.vehicleKm(sparse,20,18,[9,11]),29);
 assert.equal(m.courses(sparse),3);
 assert.equal(m.fleet(sparse,100),1);
 assert.equal(m.valid({version:2,mode:'sparse',departures:[[7,7],[15]]}),false);
+
+assert.equal(m.matomiStatus({km:4,interval:120},45).warning,true);
+assert.equal(m.matomiStatus({km:4.01,interval:120},45).warning,false);
+assert.equal(m.matomiStatus({km:4.01,interval:120},45).social,true);
+assert.equal(m.matomiStatus({km:12,interval:60},90).social,false);
+assert.equal(m.matomiStatus({...sparse,km:8},90).social,true);
+assert.equal(m.matomiStatus({km:8,interval:60},Infinity).violation,false);
+console.log('Matomi: short-line warning, long-line social designation, sparse departures OK');
