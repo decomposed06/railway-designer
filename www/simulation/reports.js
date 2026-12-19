@@ -210,7 +210,7 @@ function rptDecisionSections(win,lines,current,removal,dated){
 function openNetworkReport(){
  const lines=getLines(),{latestReport:saved,previousReport:old}=getReports(),current=networkReport(lines,saved?.assignment||null),prior=new Map((old?.rows||[]).map(r=>[String(r.name),r]));
  const dated=saved?.date&&saved.rows?.length===current.rows.length&&current.rows.every(r=>{const s=saved.rows.find(x=>String(x.name)===String(r.name));return s&&['boarding','peak','km','interval','type','buses'].every(k=>s[k]===r[k])&&JSON.stringify(s.servicePlan??null)===JSON.stringify(r.servicePlan??null)});
- if(dated){current.date=saved.date;current.optimizer=saved.optimizer||null;}else current.assignment=null;
+ if(dated){current.date=saved.date;current.optimizer=saved.optimizer||null;current.demandAudit=saved.demandAudit||null;}else current.assignment=null;
  const win=rptWindow('Raport sieci',dated?'Wynik: '+new Date(current.date).toLocaleString('pl-PL'):'Bieżący projekt · ostatni raport może nie odpowiadać zmianom w sieci');
  const C=rptCols,F=r=>String(r.name),lineMap=r=>rptLineLink(win,r.name),analysis=r=>rptLineLink(win,r.name,true);
  const previous=r=>prior.get(F(r))?.boarding??null;
@@ -222,6 +222,26 @@ function openNetworkReport(){
  const metrics=[['Linie','lines'],['Przystanki','stops'],['Długość tras (km)','km'],['Wsiadania','boarding'],['Tabor','buses'],['Linie bez pasażerów','zero'],['Linie przeciążone','overloaded']];
  rptSimple(overview,['Wskaźnik','Poprzednio','Teraz','Zmiana'],metrics.map(([label,k])=>[label,rptNum(old?.totals?.[k]),rptNum(current.totals[k]),rptDeltaText(current.totals[k],old?.totals?.[k])]));
  overview.append(rptEl('p',current.assignment||'Brak aktualnego zapisanego wyniku przypisania podróży. Przelicz sieć, aby odświeżyć potoki.'),rptEl('p',gapInfo.textContent,'rpt-muted'),rptEl('p','Wsiadania obejmują przesiadki. Liczba przystanków uwzględnia rzeczywiste lokalizacje obu kierunków; starsze raporty mogły liczyć tylko kierunek A → B.','rpt-muted'));
+ if(dated&&current.demandAudit){
+  const cur=current.demandAudit,prev=old?.demandAudit,sec=win.section('Kontrola popytu – niezależnie od sieci');
+  const same=prev?.weightedId===cur.weightedId,sameRaw=prev?.rawId===cur.rawId;
+  sec.append(rptEl('p',!prev?'Poprzedni raport nie zapisał identyfikatora popytu. Kolejne przeliczenie będzie można porównać dokładnie.':same?'Identyczny popyt wejściowy KZ – można porównywać efekty zmian sieci.':sameRaw?'Zmieniono udziały KZ lub gęstość, mimo identycznych surowych potoków.':'Zmieniono wejściowe potoki podróży. Wyników nie należy interpretować jako efektu samej zmiany sieci.',same?'rpt-muted':'rpt-issue'));
+  sec.append(rptEl('p','Źródło: '+(cur.sourceDate||'brak daty')+' · ID podróży: '+cur.rawId+' · ID popytu KZ: '+cur.weightedId));
+  const signed=n=>Number.isFinite(n)?(n>=0?'+':'')+n.toFixed(3):'—';
+  rptSimple(sec,['Wskaźnik','Poprzednio','Teraz','Różnica'],[
+   ['Wszystkie podróże',rptNum(prev?.raw),rptNum(cur.raw),prev?signed(cur.raw-prev.raw):'—'],
+   ['Potencjalny popyt KZ (między komórkami)',rptNum(prev?.potential),rptNum(cur.potential),prev?signed(cur.potential-prev.potential):'—'],
+   ['Popyt wewnątrz komórki (pominięty)',rptNum(prev?.local),rptNum(cur.local),prev?signed(cur.local-prev.local):'—'],
+   ['Bilans przypisania (wynik − wejście)',prev?signed(prev.delta):'—',signed(cur.delta),'—']
+  ]);
+  const labels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',tourism:'Turystyka'};
+  for(const [title,field,keyFn,labelFn] of [['Cele podróży','purposes',v=>v.kind,v=>labels[v.kind]||v.kind],['Szpitale – konkretne obiekty','hospitals',v=>v.id,v=>v.name||v.id]]){
+   const before=new Map((prev?.[field]||[]).map(v=>[keyFn(v),v])),now=new Map((cur[field]||[]).map(v=>[keyFn(v),v]));
+   const list=[...new Set([...before.keys(),...now.keys()])].map(k=>{const x=before.get(k),y=now.get(k),oldN=prev?(x?.potential||0):null,newN=y?.potential||0;return {label:labelFn(y||x),oldN,newN,delta:prev?newN-oldN:null}});
+   if(!list.length)continue;
+   sec.append(rptEl('h3',title));rptTable(sec,[C('Cel / obiekt',v=>v.label),C('KZ poprzednio',v=>v.oldN),C('KZ teraz',v=>v.newN),C('Zmiana KZ',v=>v.delta,v=>signed(v.delta))],list,{sort:3,desc:true,search:'Nazwa',searchBy:v=>[v.label]});
+  }
+ }
  if(['joint-leg-milp-v1','fixed-demand-milp-v2','fixed-demand-periods-v1','fixed-demand-scheduled-v2'].includes(current.optimizer?.method)){
   const opt=current.optimizer,sec=win.section('Optymalizacja korytarzowa (MILP)'),sol=opt.solver,frozen=opt.method!=='joint-leg-milp-v1',capacityFallback=sol.fallback?.overloaded===true;
   if(opt.rejected){
