@@ -2,14 +2,13 @@
 // departures from exact daily boardings, without deleting demand or OD legs.
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.lowNoiseService=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const EPS=1e-5,LOAD_THRESHOLD=.5,REFERENCE_INTERVAL=120,SEAT_SHARE=.75;
+ const EPS=1e-5,LOAD_THRESHOLD=.5,REFERENCE_INTERVAL=120,SEAT_SHARE=.75,MIN_PROTECTED_HOURLY=1;
  const threshold=cap=>cap*LOAD_THRESHOLD*60/REFERENCE_INTERVAL;
  function peak(row){let sum=0,m=0;for(const x of row){if(!Number.isFinite(x))return null;sum+=x;if(sum<-EPS)return null;m=Math.max(m,sum);}return Math.abs(sum)<=EPS?m:null;}
- // Reserve the original boarding hour for all school/work demand. Because
+ // Reserve the original boarding hour when school/work demand reaches one passenger. Because
  // the saved loads are aggregated by hour, retain the whole hour (not just
  // its protected fraction). Extra departure hours are added if necessary.
- function anchored(rows,boardings,capacity,protectedHours,count){
-  const anchors=protectedHours.flatMap((n,h)=>n>EPS?[h]:[]);
+ function anchored(rows,boardings,capacity,anchors,count){
   if(anchors.some(h=>boardings[h]>capacity+EPS))return null;
   const departures=anchors.slice();
   while(departures.length<count){
@@ -40,11 +39,11 @@
   if(rows.length!==24||boardings?.length!==24||!rows[0]?.length||rows.some(r=>r?.length!==rows[0].length)||!boardings.every(n=>Number.isFinite(n)&&n>=0)||!(capacity>0))return null;
   const peaks=rows.map(peak);if(peaks.some((p,h)=>p===null||p>boardings[h]+EPS))return null;
   if(protectedHours?.length!==24||protectedHours.some((n,h)=>!Number.isFinite(n)||n<0||n>boardings[h]+EPS))return null;
-  const total=boardings.reduce((a,b)=>a+b,0),requiredHours=protectedHours.flatMap((n,h)=>n>EPS?[h]:[]),count=Math.max(Math.ceil(total/capacity),requiredHours.length);
+  const total=boardings.reduce((a,b)=>a+b,0),requiredHours=protectedHours.flatMap((n,h)=>n>=MIN_PROTECTED_HOURLY-EPS?[h]:[]),count=Math.max(Math.ceil(total/capacity),requiredHours.length);
   if(count>maxSingle)return null;
   let batches,departures;
   if(requiredHours.length){
-   const fixed=anchored(rows,boardings,capacity,protectedHours,count);if(!fixed)return null;
+   const fixed=anchored(rows,boardings,capacity,requiredHours,count);if(!fixed)return null;
    ({batches,departures}=fixed);
   }else{
   const target=count?total/count:0;batches=Array.from({length:count},()=>({parts:[],boarding:0,load:Array(rows[0].length).fill(0)}));
@@ -132,11 +131,11 @@
   for(let d=0;d<dirs;d++)for(let h=0;h<24;h++){
    const row=parts[d].shifted[h];let n=0;for(let i=0;i<row.length-1;i++){n+=row[i];if(!hot||n>hot.n)hot={n,h,dir:d,i:split&&d?Math.round((1-i/Math.max(1,row.length-2))*(line.path.length-1)):i};}
   }
-  const diagnostic={version:2,name:String(line.name),boarding:total,transfer:line.diag?.transfer??null,before:service.label(line),after:service.label(candidate),beforeBuses,buses,beforeCost:oldCost,cost,mapping,originalHours:parts.map(p=>p.originalPeaks),directionBoardings:parts.map(p=>p.total),protectedHours:parts.map(p=>p.requiredHours),protectedBoardings:directionProtected.map(r=>r.reduce((n,v)=>n+v,0)),departureBoardings:parts.map(p=>p.departureBoardings),movedHours:parts.reduce((n,p)=>n+p.moved,0),departures:plan.departures,maxShift:Math.max(...parts.map(p=>p.maxShift)),capacity:cap,threshold:threshold(t.capacity)};
+  const diagnostic={version:3,name:String(line.name),boarding:total,transfer:line.diag?.transfer??null,before:service.label(line),after:service.label(candidate),beforeBuses,buses,beforeCost:oldCost,cost,mapping,originalHours:parts.map(p=>p.originalPeaks),directionBoardings:parts.map(p=>p.total),protectedHours:parts.map(p=>p.requiredHours),protectedBoardings:directionProtected.map(r=>r.reduce((n,v)=>n+v,0)),protectedHourly:directionProtected.map(r=>r.slice()),minimumProtectedHourly:MIN_PROTECTED_HOURLY,departureBoardings:parts.map(p=>p.departureBoardings),movedHours:parts.reduce((n,p)=>n+p.moved,0),departures:plan.departures,maxShift:Math.max(...parts.map(p=>p.maxShift)),capacity:cap,threshold:threshold(t.capacity)};
   const update={vehicleType:'mini',interval:120,servicePlan:plan,loads,diag:{...line.diag,hours,peak:hot},peak:Math.ceil(Math.max(0,hot?.n||0)-1e-8),hourly:hours.map(x=>Math.round(Math.max(...x))),buses,noiseConsolidation:diagnostic};
   if(split)update.directionResults=directionResults;
   if(service.worst({...line,...update},cap)?.overloaded)return null;
   return {update,diagnostic};
  }
- return {bundle,propose,threshold,LOAD_THRESHOLD,REFERENCE_INTERVAL,SEAT_SHARE};
+ return {bundle,propose,threshold,LOAD_THRESHOLD,REFERENCE_INTERVAL,SEAT_SHARE,MIN_PROTECTED_HOURLY};
 });
