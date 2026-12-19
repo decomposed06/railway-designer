@@ -1,4 +1,4 @@
-importScripts('/simulation/walking-graph.js?v=1','/simulation/fixed-demand.js?v=1');
+importScripts('/simulation/walking-graph.js?v=1','/simulation/fixed-demand.js?v=2');
 const key=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)].join(',');function dist(a,b){return Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70)}
 // Do not materialize the full stop x demand-cell matrix in each worker.
 // One coarse stop index and a bounded LRU supply candidates on demand.
@@ -92,7 +92,7 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
  }
  const legacyCells=new Map();for(const p of plans){p.km=[0];for(let i=1;i<p.l.path.length;i++)p.km.push(p.km[i-1]+dist(p.l.path[i-1],p.l.path[i]));const v=p.l.directionSource===JSON.stringify(p.l.path)?p.l.directionVariants:null;p.directionKm=v?.map((x,d)=>{if(!x?.path?.length)return null;const m={};if(x.stopKm?.length===p.stops.length){p.stops.forEach((i,j)=>m[i]=x.stopKm[d?p.stops.length-1-j:j]);return m}const total=p.km.at(-1);for(const i of p.stops)m[i]=total>0?x.km*(d?1-p.km[i]/total:p.km[i]/total):0;return m});if(!access)for(const [k,i,d=0,factor=1] of p.cells||[]){if(!legacyCells.has(k))legacyCells.set(k,[]);legacyCells.get(k).push({p,i,d,factor})}}
  const byCell=access?(access.slabs?packedAccessIndex(plans,access):spatialAccessIndex(plans,access)):legacyCells;
- for(const p of plans){p.dailyBoardings=0;p.diag={direct:0,transfer:0,purposes:{},od:new Map(),jobs:new Map(),hours:[],peak:null};p.loads=Array.from({length:48},()=>new Float64Array(p.l.path.length+1));}
+ for(const p of plans){p.dailyBoardings=0;p.diag={direct:0,transfer:0,purposes:{},protectedHours:Array(48).fill(0),od:new Map(),jobs:new Map(),hours:[],peak:null};p.loads=Array.from({length:48},()=>new Float64Array(p.l.path.length+1));}
  const travel=(p,i,j)=>{if(i===j)return 0;if(p.l.circular){const m=p.directionKm?.[0]||p.km,km=p.directionKm?.[0]?p.l.directionVariants[0].km:p.km.at(-1);if(!km)return Infinity;return ((m[j]-m[i]+km)%km)*2.4}const d=i>j?1:0;if(p.l.oneWay&&d)return Infinity;if(p.directionKm){const m=p.directionKm[d];return m?Math.abs(m[i]-m[j])*2.4:Infinity}return Math.abs(p.km[i]-p.km[j])*2.4};const edgesByStop=geometry.map(edges=>{const m=new Map();for(let z=0;z<edges.length;z+=4){const i=edges[z];if(!m.has(i))m.set(i,[]);m.get(i).push(z)}return m});const ids=new Map(plans.map((p,i)=>[p,i])),wait=plans.map(p=>Math.max(1,Number(p.l.interval)||30)/2);
  // Generalised travel cost: the access curve influences route choice at both ends.
  // Keep it separate from actual journey minutes and apply the demand factor only once.
@@ -247,6 +247,7 @@ const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:ke
    const d=p.diag;d[transfer?'transfer':'direct']+=n;d.purposes[f.kind]=(d.purposes[f.kind]||0)+n;const dk=[a,b,f.kind].join('|');let v=d.od.get(dk);if(!v){v={a:f.a,b:f.b,kind:f.kind,i,j,n:0};d.od.set(dk,v)}v.n+=n;
    if(f.kind==='work'){for(const k of new Set([a,b]))d.jobs.set(k,(d.jobs.get(k)||0)+n)}
    const hour=Math.floor(minutes/60)%24,load=p.loads[hour*2+(p.l.circular?0:i>j?1:0)];
+   if(f.kind==='school'||f.kind==='work')d.protectedHours[hour*2+(p.l.circular?0:i>j?1:0)]+=n;
    collectLeg(option,options,hour,n,transfer,f);
    if(p.l.circular&&i>j){load[i]+=n;load[p.l.path.length-1]-=n;load[0]+=n;load[j]-=n}else{load[Math.min(i,j)]+=n;load[Math.max(i,j)]-=n;}
   }
