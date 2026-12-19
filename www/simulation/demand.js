@@ -760,11 +760,13 @@ async function balanceNetwork(routes){
  if((!valid&&!(frozen&&capacityFallback))||(frozen&&(Math.abs(loss)>.5||Math.abs(boardingDelta)>boardingTolerance))){
   throw Error('Odtworzony plan MILP nie spełnia ograniczeń: różnica podróży '+(-loss).toFixed(3)+'; różnica wsiadań '+boardingDelta.toFixed(3)+'; przeciążone linie '+overloaded.length);
  }
- // The original MILP result has already passed independent checks. On very
- // weak lines try a separate time-window consolidation, never deleting legs.
+ // The reconstruction and journey balance have passed independent checks.
+ // A declared capacity-only fallback must not block consolidation on unrelated
+ // weak lines. Leave every already overloaded line unchanged.
  const noiseConsolidation=[],milpVerified={...verified};
- if(variable&&frozen&&valid){
-  for(const [i,l] of routes.entries()){const proposal=lowNoiseService.propose(l,{fleet:fleetTypes,occupancy:occ,cycleKm:cycleKm(l),service:servicePeriodModel,directionBoardings:accounting?.directionBoardings?.[i]});if(!proposal)continue;
+ if(variable&&frozen&&(valid||capacityFallback)){
+  const blockedLines=new Set(overloaded.map(o=>String(o.line)));
+  for(const [i,l] of routes.entries()){if(blockedLines.has(String(l.name)))continue;const proposal=lowNoiseService.propose(l,{fleet:fleetTypes,occupancy:occ,cycleKm:cycleKm(l),service:servicePeriodModel,directionBoardings:accounting?.directionBoardings?.[i]});if(!proposal)continue;
    Object.assign(l,proposal.update);lineDiagnostics.set(l,l.diag);noiseConsolidation.push(proposal.diagnostic);
   }
   if(noiseConsolidation.length){Object.assign(verified,measure());record('Konsolidacja znikomych potoków (dobowa liczba kursów)',before);frequencyPlan.summary+=' · konsolidacja znikomych potoków: '+noiseConsolidation.length+' linii (godziny orientacyjne, przesiadki do sprawdzenia)';}
