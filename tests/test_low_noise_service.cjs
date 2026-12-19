@@ -22,3 +22,33 @@ const z=m.propose(split,cfg);assert(z);assert.deepEqual(z.update.directionResult
 assert.deepEqual(z.update.directionResults[0].loads.filter((_,i)=>i%2===0),a.shifted);
 assert.equal(m.propose({...line,vehicleMode:'solo'},cfg),null);
 console.log('low noise: exact directional ceil, segment conservation, fractional group split, threshold, scope and capacity OK');
+
+// Regression: a shortage on A must not suppress otherwise eligible routes.
+// Exercise the actual post-validation block of balanceNetwork, including its
+// guard against unaccepted, non-capacity failures and its per-line exclusion.
+const fs=require('node:fs'),vm=require('node:vm');
+const source=fs.readFileSync('www/simulation/demand.js','utf8');
+const block=source.slice(source.indexOf(' const noiseConsolidation=[],milpVerified={...verified};'),source.indexOf(' frequencyPlan.optimizer={method:variable?'));
+assert(block.includes('lowNoiseService.propose'));
+function attempt(valid,capacityFallback,variable=true,frozen=true){
+ const routes=[{...line,name:'A'},{...line,name:'77'},{...line,name:'84'}];
+ const overloaded=valid?[]:[{line:'A',peak:138.06,capacity:135}];
+ const cfg2={...cfg,directionBoardings:undefined};
+ const verified={served:100,boardings:54,cost:300,buses:3},initial={...verified};
+ const ctx={routes,valid,capacityFallback,variable,frozen,overloaded,verified,occ:.75,cycleKm:()=>30,fleetTypes:cfg2.fleet,servicePeriodModel:service,lowNoiseService:m,accounting:{directionBoardings:routes.map(()=>[boards,boards])},lineDiagnostics:new WeakMap(),measure:()=>({...initial,cost:200}),record:()=>{},before:[],frequencyPlan:{summary:''}};
+ vm.createContext(ctx);vm.runInContext(block+'\nglobalThis.out={noiseConsolidation,milpVerified}',ctx);
+ return {routes,overloaded,verified,initial,...ctx.out};
+}
+const fallback=attempt(false,true);
+assert.deepEqual(Array.from(fallback.noiseConsolidation,v=>v.name),['77','84']);
+assert.equal(fallback.routes[0].servicePlan.version,1);
+assert.deepEqual(fallback.routes.slice(1).map(l=>service.courses(l)),[2,2]);
+assert.deepEqual(fallback.overloaded,[{line:'A',peak:138.06,capacity:135}]);
+assert.equal(fallback.verified.boardings,fallback.initial.boardings);
+assert.equal(fallback.verified.served,fallback.initial.served);
+assert.equal(fallback.milpVerified.cost,300);
+assert.equal(attempt(true,false).noiseConsolidation.length,3);
+assert.equal(attempt(false,false).noiseConsolidation.length,0);
+assert.equal(attempt(false,true,false).noiseConsolidation.length,0);
+assert.equal(attempt(false,true,true,false).noiseConsolidation.length,0);
+console.log('low noise: accepted capacity fallback isolates overloaded lines; rejects other invalid plans');

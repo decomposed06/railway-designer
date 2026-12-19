@@ -28,6 +28,7 @@ const p={valid:true,prior:{cost:290,buses:100},baseline:{served:36397},verified:
  const experimental=review.ask({...p,valid:false,overloaded:[{line:'17'}],loss:100},doc);const modal=doc.body.children.at(-1);assert.equal(modal.querySelectorAll('button')[1].textContent,'Zapisz wariant eksperymentalny');modal.listeners.keydown({key:'Escape',preventDefault(){},stopPropagation(){}});assert.equal(await experimental,false);
  const shortage={...p,valid:false,overloaded:[{line:'C',peak:192.17,capacity:135,hour:14,extra:57.17}],solver:{fallback:{overloaded:true,diagnostic:{kind:'capacity'}}}};
  assert(review.needsReview(shortage));const warning=review.summary(shortage);
+ const both=review.summary({...shortage,noiseConsolidation:[{name:'77'}]});assert.match(both.info,/skonsolidowano kursy/);assert.match(both.title,/niedobór/);
  assert.match(warning.title,/niedobór/);assert.match(warning.info,/zapotrzebowanie/);assert(warning.rows.some(([name,value])=>name.includes('Linia C')&&value.includes('57,17')));
  const accepted=review.ask(shortage,doc);const accept=doc.body.children.at(-1).querySelectorAll('button')[1];
  assert.equal(accept.textContent,'Zapisz plan z niedoborem');accept.onclick();assert.equal(await accepted,true);
