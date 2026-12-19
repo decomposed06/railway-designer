@@ -27,6 +27,7 @@ const fixedDemandModel=(()=>{
   v.n+=n;
   if(kind==='work')for(const k of new Set([ak,bk]))d.jobs.set(k,(d.jobs.get(k)||0)+n);
   const load=plan.loads[h*2+(meta.circular?0:i>j?1:0)];
+  if(kind==='school'||kind==='work')d.protectedHours[h*2+(meta.circular?0:i>j?1:0)]+=n;
   if(meta.circular&&i>j){load[i]+=n;load[meta.length-1]-=n;load[0]+=n;load[j]-=n}
   else{load[Math.min(i,j)]+=n;load[Math.max(i,j)]-=n}
  }
@@ -76,6 +77,7 @@ const fixedDemandModel=(()=>{
   // Independently check all reconstructed stop and hourly occupancies against
   // the solver's predicted line peaks and boarding totals, before publishing.
   const peaks=solved.linePeaks.map(()=>0),boardings=solved.lineBoardings.map(()=>0);
+  const directionProtected=solved.lineBoardings.map(()=>[Array(24).fill(0),Array(24).fill(0)]);
   const clean=v=>{if(v< -1e-5)throw Error('Ujemna liczba pasażerów po rozdziale MILP');return Math.max(0,v)};
   for(let i=0;i<result.plans.length;i++){
    const p=result.plans[i],meta=input.plans[i],line=meta.line,d=p.diag;
@@ -83,6 +85,15 @@ const fixedDemandModel=(()=>{
    d.direct=clean(d.direct);d.transfer=clean(d.transfer);
    if(!close(d.direct+d.transfer,p.dailyBoardings))throw mismatch('Niezgodna suma wejść po rozdziale MILP',p.dailyBoardings,d.direct+d.transfer,{line,plan:i});
    for(const k of Object.keys(d.purposes))d.purposes[k]=clean(d.purposes[k]);
+   if(d.protectedHours?.length!==48)throw Error('Brak godzin dojazdów szkolnych i pracowniczych');
+   let protectedTotal=0;
+   for(let h=0;h<24;h++)for(let dir=0;dir<2;dir++){
+    const n=clean(d.protectedHours[h*2+dir]);protectedTotal+=n;
+    directionProtected[line][meta.directionIndex??dir][h]+=n;
+   }
+   const expectedProtected=(d.purposes.school||0)+(d.purposes.work||0);
+   if(!close(protectedTotal,expectedProtected))throw mismatch('Niezgodne godziny dojazdów szkolnych i pracowniczych',expectedProtected,protectedTotal,{line,plan:i});
+
    for(const [k,v] of d.od){v.n=clean(v.n);if(!v.n)d.od.delete(k)}
    for(const [k,n] of d.jobs){const v=clean(n);if(v)d.jobs.set(k,v);else d.jobs.delete(k)}
    let on=0,off=0;for(const c of Object.values(p.stopCounts||{})){c[0]=clean(c[0]);c[1]=clean(c[1]);on+=c[0];off+=c[1]}
@@ -94,11 +105,12 @@ const fixedDemandModel=(()=>{
    if(!close(n,solved.lineBoardings[line]))throw mismatch('Niezgodne wsiadania linii MILP',solved.lineBoardings[line],n,{line});
    const directional=directionBoardings[line].flat().reduce((a,b)=>a+b,0);
    if(!close(n,directional))throw mismatch('Niezgodne wsiadania kierunkowe MILP',n,directional,{line});
+   for(let dir=0;dir<2;dir++)for(let h=0;h<24;h++)if(directionProtected[line][dir][h]>directionBoardings[line][dir][h]+1e-5)throw mismatch('Dojazdy chronione przekraczają wsiadania',directionBoardings[line][dir][h],directionProtected[line][dir][h],{line,direction:dir,hour:h});
   }
   if(!close(boardings.reduce((n,v)=>n+v,0),solved.boardings))throw mismatch('Niezgodna suma wejść MILP',solved.boardings,boardings.reduce((n,v)=>n+v,0));
   await tick('Sprawdzono bilans pasażerów i napełnienia',totalRecords,totalRecords);
   result.flexibleBatches=null;
-  return {peaks,boardings,directionBoardings,records:totalRecords};
+  return {peaks,boardings,directionBoardings,directionProtected,records:totalRecords};
  }
  return {recorder,apply};
 })();
