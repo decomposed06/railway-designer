@@ -63,9 +63,9 @@ assert(document.body.textContent.includes('Niedobór pojemności w odrzuconym pl
 assert(document.body.textContent.includes('Zachowany plan – stan po przeliczeniu'));
 console.log('report UI: rejected MILP, signed balance deltas and separate capacity shortage OK');
 
-report.demandAudit={version:1,sourceDate:'2026-12-18T23:00:00Z',rawId:'raw123',weightedId:'weighted123',raw:500,potential:100,local:10,delta:0,valid:true,purposes:[{kind:'hospital',potential:40}],hospitals:[{id:'H',name:'Mikulicz',potential:40}]};
+report.demandAudit={version:1,sourceDate:'2026-12-18T23:00:00Z',rawId:'raw123',weightedId:'weighted123',raw:500,potential:100,local:10,delta:0,valid:true,travellerShare:{target:20,actual:20,groups:[{label:'Emeryci i renciści',weight:1.5,raw:100,potential:25}],composition:{generalSenior:.3,generalInactive:.15,medicalSenior:.6,medicalInactive:.15}},purposes:[{kind:'hospital',potential:40}],hospitals:[{id:'H',name:'Mikulicz',potential:40}]};
 api.openNetworkReport();
-assert(document.body.textContent.includes('Kontrola popytu'));
+assert(document.body.textContent.includes('Kontrola popytu'));assert(document.body.textContent.includes('Grupy podróżnych'));assert(document.body.textContent.includes('Emeryci i renciści'));
 assert(document.body.textContent.includes('weighted123'));
 assert(document.body.textContent.includes('Mikulicz'));
 console.log('report UI: independent demand audit and hospital totals OK');
@@ -79,3 +79,4 @@ console.log('report UI: low demand table, threshold and navigation OK');
 report.rows[0].matomi={social:true,warning:false,violation:true};
 api.openNetworkReport();assert(document.body.textContent.includes('Częstotliwość socjalna'));
 console.log('report UI: social frequency label OK');
+

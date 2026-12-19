@@ -237,11 +237,18 @@ function openNetworkReport(){
   const signed=n=>Number.isFinite(n)?(n>=0?'+':'')+n.toFixed(3):'—';
   rptSimple(sec,['Wskaźnik','Poprzednio','Teraz','Różnica'],[
    ['Wszystkie podróże',rptNum(prev?.raw),rptNum(cur.raw),prev?signed(cur.raw-prev.raw):'—'],
-   ['Mnożnik udziału KZ uczniów',prev?.schoolShareMultiplier??'—',cur.schoolShareMultiplier??'—','—'],
+   ['Docelowy średni udział KZ (%)',prev?.travellerShare?.target??'—',cur.travellerShare?.target??'—','—'],
+   ['Obliczony średni udział KZ (%)',prev?.travellerShare?.actual?.toFixed(3)??'—',cur.travellerShare?.actual?.toFixed(3)??'—','—'],
    ['Potencjalny popyt KZ (między komórkami)',rptNum(prev?.potential),rptNum(cur.potential),prev?signed(cur.potential-prev.potential):'—'],
    ['Popyt wewnątrz komórki (pominięty)',rptNum(prev?.local),rptNum(cur.local),prev?signed(cur.local-prev.local):'—'],
    ['Bilans przypisania (wynik − wejście)',prev?signed(prev.delta):'—',signed(cur.delta),'—']
   ]);
+  if(cur.travellerShare){
+   const t=cur.travellerShare;sec.append(rptEl('h3','Grupy podróżnych – normalizacja udziału KZ'));
+   sec.append(rptEl('p','Udział ważony podróżami między komórkami, przed wyborem dojścia pieszego. Klasy i grupy są szacowane, nie pochodzą z lokalnych danych demograficznych. Grupa nieustalona obejmuje pozostałe podróże bez informacji o wieku. Ręczne udziały zakładów zachowano.'));
+   if(t.composition)sec.append(rptEl('p','Szacowany udział emerytów: inne cele '+(100*t.composition.generalSenior).toFixed(0)+'%, medyczne '+(100*t.composition.medicalSenior).toFixed(0)+'%. Niepracujący odpowiednio '+(100*t.composition.generalInactive).toFixed(0)+'% i '+(100*t.composition.medicalInactive).toFixed(0)+'%.'));
+   rptSimple(sec,['Grupa','Waga','Podróże','Potencjał KZ','Udział KZ (%)'],t.groups.map(g=>[g.label,g.weight,rptNum(g.raw),rptNum(g.potential),g.raw?(100*g.potential/g.raw).toFixed(2):'—']));
+  }
   const labels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',tourism:'Turystyka'};
   for(const [title,field,keyFn,labelFn] of [['Cele podróży','purposes',v=>v.kind,v=>labels[v.kind]||v.kind],['Szpitale – konkretne obiekty','hospitals',v=>v.id,v=>v.name||v.id]]){
    const before=new Map((prev?.[field]||[]).map(v=>[keyFn(v),v])),now=new Map((cur[field]||[]).map(v=>[keyFn(v),v]));
@@ -410,3 +417,4 @@ function showReportLine(line,parent=null){
  }
  return {rptNetworkStops,openNetworkReport,showReportLine,rptDirectionData,rptSegmentLoads,rptLinePeak,rptCompare,showMilpFailure};
 }
+
