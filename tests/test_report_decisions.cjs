@@ -23,3 +23,17 @@ const tight=M.analyze([make('X',60,'solo',[60,60,60])],{fleet,occupancy:75});ass
 const m=M.hotspots({stale:false,accessLoss:{partial:100,noAccess:10},flows:[{a:p[0],b:p[1],n:6,reason:'origin'},{a:p[0],b:p[2],n:4,reason:'both'},{a:p[1],b:p[2],n:2,reason:'connection'}]});
 assert.equal(m.access[0].n,10);assert.equal(m.access[1].n,4);assert.equal(m.connections[0].n,2);assert.equal(M.hotspots({stale:true,flows:[]}),null);
 console.log('report decisions: overload, economical option, exact shared road, protected tail, missing loads and access hotspots OK');
+
+// Absolute daily crossing counts, independent of capacity or vehicle selection.
+const low=M.analyze([make('49',60,'solo',[0,4,11])],{fleet,occupancy:75}).lowDemand;
+assert.equal(low.length,3);assert.equal(low.find(r=>r.band===0).daily,0);assert.equal(low.find(r=>r.band===5).daily,4);assert.equal(low.find(r=>r.band===20).daily,11);
+const multi=make('50',60,'solo',[1,4,1]);
+multi.directions[0].loads[9]=multi.directions[0].loads[8].slice();
+const lowMulti=M.analyze([multi],{fleet,occupancy:75}).lowDemand;
+assert.equal(lowMulti.find(r=>r.band===10).daily,8);assert.equal(lowMulti.find(r=>r.band===10).peak,4);
+const merged=M.analyze([make('51',60,'solo',[2,3,4])],{fleet,occupancy:75}).lowDemand;
+assert.equal(merged.length,1);assert.equal(merged[0].daily,4);assert.equal(merged[0].path.length,4);
+assert.equal(incomplete.lowDemand.some(r=>r.name==='A'),false);
+const corrupt=make('52',60,'solo',[0,0,0]);corrupt.directions[0].loads[0][0]=null;
+assert.equal(M.analyze([corrupt],{fleet,occupancy:75}).lowDemand.length,0);
+console.log('low demand: absolute daily crossings, empty sections, grouped sections, hourly peak, missing and corrupt data OK');
