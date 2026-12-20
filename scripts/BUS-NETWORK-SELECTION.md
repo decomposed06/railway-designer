@@ -49,3 +49,50 @@ node --check www/simulation/demand.js
 
 Konsolidacja dowozów i opcjonalny drugi MILP redukcji istniejącej sieci:
 [BUS-NETWORK-SLIMMING.md](BUS-NETWORK-SLIMMING.md).
+
+## Zintegrowany generator (domyślny MILP)
+
+W ustawieniach projektowania sieci → **Wybór przebiegów linii** dotychczasowe
+`milp` korzysta teraz z nowego generatora. Poprzedni generator pozostaje
+jako „MILP – poprzedni generator z osobnymi dowozami”. Nie ma docelowej
+ani maksymalnej *planistycznej* liczby linii. Dotychczasowy techniczny limit
+generatora roboczego i limity rozmiaru macierzy solvera nadal zabezpieczają
+aplikację przed nieograniczonym czasem i pamięcią.
+
+1. Pierwszy wybór magistral, dowozy oraz łączniki tworzą sieć roboczą **bez
+   zapisu do projektu**. Przypisanie przy wspólnym takcie 30 min daje m.in.
+   szczytowe potoki godzinowe na odcinkach każdej linii.
+2. Kandydaci obejmują wszystkie trasy robocze, a także warianty przelotowe
+   (do trzech iteracji łączenia). Łączniki między końcami po istniejącym
+   grafie drogowym, stare przystanki pozostają, nie dopuszczamy powtórzonych
+   wierzchołków ani niedozwolonego odwrócenia jednokierunkowej drogi.
+3. Dla każdego wariantu szacujemy jeden typ pojazdu (30/80/120 osób) i
+   potrzebny takt 10/20/30/60/120 min osobno w godzinach. Na połączonej
+   trasie takt wynika z największego potoku na jej odcinkach, a kilometry
+   i cykl pojazdu liczone są dla **całej** długości. Kandydat bez
+   dopuszczalnej pojemności nie jest wariantem scalenia. Koszt względny
+   uwzględnia potrzebne autobusy, pracę przewozową i koszt typu,
+   a także koszt aktywacji i dodatkową karę bardzo krótkiej trasy.
+   Jest to przybliżony koszt (w tym takty uśrednione w godzinie), nie
+   rozkład jazdy; ostateczne potoki po zmianie siatki są jeszcze nieznane.
+4. Drugi MILP wybiera wspólnie magistrale, uzupełnienia, peryferia, łączniki
+   oraz scalenia. Twardo chroni grupy miejsc z dostępem w sieci roboczej
+   i minimalny potencjał obsługi tej sieci w modelu OD. Podróż bezpośrednia
+   ma większą wartość niż z przesiadką. Nie narzucamy liczby wybranych linii.
+5. Spójność, dojścia do miejscowości i dużych zakładów, legalne przebiegi
+   w obu kierunkach oraz rzeczywiste przypisanie przy 30 min weryfikowane
+   są ponownie. W razie utraty podróży można przywrócić partie tras na
+   podstawie **nieobsłużonych relacji**, do dwóch prób naprawczych.
+6. Następuje właściwy solver częstotliwości i taboru. Zapisywany jest
+   dopiero zaakceptowany wariant po kontroli bilansu podróży i pojemności.
+   Próg utraty (domyślnie 2%) porównuje istniejący projekt z nowym przy
+   identycznym popycie i takcie bazowym; jeśli nie ma projektu, odniesieniem
+   jest sieć robocza. Odmowa lub niepowodzenie pozostawia stary projekt.
+   Dodatkowe automatyczne odchudzanie nie uruchamia się po tym trybie,
+   aby nie składać kolejnych limitów utraty.
+
+Wynik nie gwarantuje liczby 108, minimalnej flotylli ani globalnego optimum
+wszystkich możliwych tras. Raport pokazuje liczbę wariantów, scalenia,
+przywrócone linie, chronione miejsca, szacowaną i rzeczywistą pracę
+przewozową oraz udział podróży bezpośrednich. Testy: dodatkowo
+`node --test tests/test_bus_network_compact.cjs`.
