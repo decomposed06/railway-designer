@@ -546,6 +546,9 @@ def solve(data):
     """Expand only the two service periods, but keep the original OD groups.
     Every alternative remains bound to its true boarding hour and same stops.
     """
+    if data.get("mode") == "network-slimming":
+        from bus_network_slimming import slim_network
+        return slim_network(data)
     if data.get("mode") == "network-selection":
         from bus_network_selection import select_network
         return select_network(data)
