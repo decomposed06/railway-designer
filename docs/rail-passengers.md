@@ -10,7 +10,7 @@ python3 scripts/import-rail-stations-utk.py /tmp/utk-wymiana-2024.xlsx
 ```
 Jeśli nagłówki nie zostały rozpoznane, po sprawdzeniu arkusza podaj `--sheet NAZWA --header-row NUMER --name-column LITERA --daily-column LITERA`.
 Wybierz kolumnę **dobowej**, nie rocznej wymiany. Przedziały są zachowane, do modelu trafia ich środek. Brak lub konflikt danych nie oznacza zera. Import zapisuje atomowo `data/walbrzych/rail-passengers.json`.
-Nie potwierdzono układu rzeczywistego pliku XLSX w środowisku testowym.
+Oryginalny plik UTK 2024 rozpoznawany jest automatycznie: arkusz „Alfabetycznie” (kolumny A i H) zawiera 3041 stacji z wymianą, a arkusz „zatrzania bez wymiany” – 23 stacje z wymianą równą zero. Powtarzające dane arkusze kategorii i ranking są pomijane. Arkusz stacji bez danych nie jest utożsamiany z zerową wymianą. Import przetestowano na oryginalnym pliku (3064 rekordy).
 
 Dane dopasowywane są po znormalizowanej nazwie stacji do obiektów OSM `railway=station/halt`. Jeśli aktualny import OSM nie zawiera stacji, można użyć istniejącego importera PBF lub dodać stację ręcznie w edytorze (nazwa zgodna z UTK i współrzędne). Nie trzeba ponownie pobierać całej mapy, aby ręcznie dodać pojedyncze stacje. Unikaj nazw spoza obszaru projektu.
 
