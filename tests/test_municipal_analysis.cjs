@@ -1,0 +1,44 @@
+const assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm');
+const m=require('../www/simulation/municipal-analysis');
+const poly=(code,x0,x1,y0=50,y1=51)=>({properties:{code,name:code},geometry:{type:'Polygon',coordinates:[[[x0,y0],[x1,y0],[x1,y1],[x0,y1],[x0,y0]]]}});
+const A='0201011',B='0201022',territory=m.territories({features:[poly(A,16,16.01),poly(B,16.01,16.03)]});
+const a=[50.5,16.002],b=[50.5,16.009],c=[50.5,16.011],d=[50.5,16.022];
+assert.equal(territory.locate(a),A);assert.equal(territory.locate(d),B);
+assert.deepEqual(territory.splitEdge(a,d).map(x=>x.code),[A,B]);
+const path=[a,b,c,d],source={name:'1',path,stops:[0,1,2,3]};
+const network=m.networks([source],territory,l=>l.stops);assert.equal(network.integrated.length,1);assert.equal(network.local.length,2);
+assert(network.local.every(v=>v.directions.length===2&&v.directions.every(q=>q.stops.length===2)));
+assert.equal(network.unpaired,0);
+assert.deepEqual(network.local[0].directions[0].path,[a,b]);
+assert.deepEqual(network.local[1].directions[0].path,[c,d]);
+assert.equal(source.name,'1');assert.equal(source.path.length,4);
+// Segment crosses an enclave despite both endpoints being in the same gmina.
+const outer=poly(A,16,16.03);outer.geometry.coordinates.push([[16.01,50],[16.02,50],[16.02,51],[16.01,51],[16.01,50]]);
+const enclave=m.territories({features:[outer,poly(B,16.01,16.02)]});
+assert.deepEqual(enclave.splitEdge(a,d).map(v=>v.code),[A,B,A]);
+assert.equal(m.fragments({path:[a,b,d],stops:[0,1,2]},enclave).parts.length,1);
+assert.throws(()=>m.territories({features:[]}),/Brak granic/);
+const fleet={mini:{capacity:30,cost:.65},solo:{capacity:80,cost:1},articulated:{capacity:120,cost:1.35}};
+const choice=m.selectFleet(network.local[0],60,fleet,.75,[10,20,30,60,120],()=>true);assert(choice.adequate);assert(choice.capacity>=60);
+const q={origin:A,destination:B,kind:'work',potential:100,served:90,direct:90,changed:0,walked:0,minutes:900,from:a.map(x=>x*100),to:d.map(x=>x*100)};
+assert.equal(m.losses([q],[{...q,served:40}])[0].n,50);
+assert.equal(m.aggregate([q],'origin').get(A).served,90);
+const context={console,performance,setTimeout,Float64Array,Map,Set,WeakMap,self:{postMessage(o){if(o.error)throw Error(o.error);if(o.done)context.done=o}}};
+vm.createContext(context);context.importScripts=(...paths)=>paths.forEach(p=>vm.runInContext(fs.readFileSync('www'+p.split('?')[0],'utf8'),context));vm.runInContext(fs.readFileSync('www/simulation/assignment-worker.js','utf8'),context);
+const key=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)].join(',');
+const flow=(a,b,n,originMunicipality,destinationMunicipality)=>({a,b,n,originMunicipality,destinationMunicipality,kind:'work',hour:8});
+const flows=[flow(a,d,100,A,B),flow(a,b,20,A,A),flow(c,d,30,B,B)];
+const plans=[{l:{name:'1A',path:[a,b],interval:30,oneWay:true,municipality:A},stops:[0,1],cells:[[key(a),0,0,1],[key(b),1,0,1]]},{l:{name:'1B',path:[c,d],interval:30,oneWay:true,municipality:B},stops:[0,1],cells:[[key(c),0,0,1],[key(d),1,0,1]]}];
+(async()=>{
+ await context.self.onmessage({data:{plans,flows,share:1,geometry:[[1,1,0,2],[]],analysisMode:'transfer'}});
+ const BResult=context.done;assert.equal(BResult.direct,50);assert.equal(BResult.changed,100);assert.equal(BResult.analysisGroups.size,3);
+ await context.self.onmessage({data:{plans,flows,share:1,geometry:[[1,1,0,2],[]],analysisMode:'isolated'}});
+ const CResult=context.done;assert.equal(CResult.direct,50);assert.equal(CResult.changed,0);assert.equal(CResult.unserved,100);
+ assert.equal([...CResult.analysisGroups.values()].reduce((n,g)=>n+g.served,0),50);
+ assert.equal([...CResult.analysisGroups.values()].reduce((n,g)=>n+g.potential,0),150);
+ // Same-gmina OD cannot use a foreign route even if both endpoints are accessible.
+ const foreign=[{l:{name:'foreign',path:[a,b],interval:30,oneWay:true,municipality:B},stops:[0,1],cells:[[key(a),0,0,1],[key(b),1,0,1]]}];
+ await context.self.onmessage({data:{plans:foreign,flows:[flows[1]],share:1,geometry:[[]],analysisMode:'isolated'}});
+ assert.equal(context.done.direct,0);assert.equal(context.done.unserved,20);
+ console.log('Municipal analysis: polygon clipping, enclave, paired directions, fleet, group balance, transfers and strict territorial isolation OK');
+})().catch(err=>{console.error(err);process.exit(1)});

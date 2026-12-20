@@ -78,7 +78,7 @@ function walkingDiversionShare(walkMinutes,busMinutes,limit){
  const taper=Math.min(1,(limit-walkMinutes)/Math.min(3,limit));
  return taper*Math.min(.95,1/(1+Math.exp((walkMinutes-busMinutes)/3)));
 }
-self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures,access,buildAccess,choicePenalty=30,collectGroups=false,collectDetails=false}})=>{try{const started=performance.now();const tick=async(label,n,total)=>{const elapsed=(performance.now()-started)/1000;self.postMessage({progress:true,label,n,total,elapsed})};
+self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures,access,buildAccess,choicePenalty=30,collectGroups=false,collectDetails=false,analysisMode=null}})=>{try{const started=performance.now();const tick=async(label,n,total)=>{const elapsed=(performance.now()-started)/1000;self.postMessage({progress:true,label,n,total,elapsed})};
  if(buildAccess){const packed=await packAccess(plans,access,tick,walkingFeatures);if(!packed){self.postMessage({done:true,access:null});return}const buffers=[packed.offsets.buffer,packed.walkOffsets.buffer,packed.walkDest.buffer,packed.walkDistance.buffer,...packed.slabs.flatMap(s=>[s.stop.buffer,s.distance.buffer,s.factor.buffer])].filter(b=>b instanceof ArrayBuffer);self.postMessage({done:true,access:packed},buffers);return}
  if(buildOnly){
  const bins=new Map(),edges=plans.map(()=>[]);for(let p=0;p<plans.length;p++){const l=plans[p];for(const i of l.stops){const k=key(l.l.path[i]);if(!bins.has(k))bins.set(k,[]);bins.get(k).push([p,i])}}
@@ -150,11 +150,12 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
   if(commonPairs.size>=4096)commonPairs.delete(commonPairs.keys().next().value);
   commonPairs.set(k,out);return out;
  }
- function transferOptions(legs){
+ function transferOptions(legs,region){
   const required=new Set(legs.map(([p])=>service(p)));
   const alternatives=legs.map(([p,i,j])=>{
    const base=travel(p,i,j),name=service(p),bestByService=new Map([[name,{leg:[p,i,j],base}]]);
    for(const x of commonLegs(stopAt(p,i),stopAt(p,j))){
+    if(region&&x.leg[0].l.municipality!==region)continue;
     const other=service(x.leg[0]);
     if(other!==name&&required.has(other))continue;
     if(Math.abs(x.base-base)>extraMinutes&&x.base+headway(x.leg[0])/2>base+headway(p)/2+extraMinutes)continue;
@@ -168,17 +169,18 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
   return alternatives.map(opts=>weightedOptions(opts.filter(x=>required.has(service(x.leg[0]))||uses.get(service(x.leg[0]))===1)));
  }
  const profile={origins:0,od:0,hits:0,scanMs:0,edgeMs:0,lookupMs:0,loadMs:0,edges:0,vertices:0,splitDirectOD:0,splitTransferOD:0,splitModeOD:0,splitPassengers:0,walkedOD:0};let walked=0,unserved=0,unservedAccess=0,lostAccess=0,changed=0,direct=0,lastOrigin=null,layers=[],cache=new Map();
- function choose(a,b){
- if(a!==lastOrigin){profile.origins++;lastOrigin=a;cache.clear();layers=[];let states=new Map();
+ function choose(a,b,region=null){
+ const originKey=region?a+'|'+region:a;
+ if(originKey!==lastOrigin){profile.origins++;lastOrigin=originKey;cache.clear();layers=[];let states=new Map();
  const put=(map,p,i,v,legs,originFactor)=>{let m=map.get(p);if(!m)map.set(p,m=new Map());if(!m.has(i)||m.get(i).v>v)m.set(i,{v,i,legs,originFactor})};
- for(const x of byCell.get(a)||[]){const p=ids.get(x.p);put(states,p,x.i,wait[p]+walkCost(x),[],x.factor)}
+ for(const x of byCell.get(a)||[]){if(region&&x.p.l.municipality!==region)continue;const p=ids.get(x.p);put(states,p,x.i,wait[p]+walkCost(x),[],x.factor)}
  for(let depth=0;depth<4&&states.size;depth++){
  const arrivals=new Map(),next=new Map();
  for(const [p,entries] of states){const scanStart=performance.now();const line=plans[p],km=line.km,at=new Map();profile.vertices+=line.stops.length;let best=null;
  if(line.l.circular){for(const j of line.stops){let cost=Infinity;for(const e of entries.values()){if(e.i===j)continue;const v=e.v+travel(line,e.i,j);if(v<cost){cost=v;at.set(j,e)}}}}else{for(const j of line.stops){if(best&&Number.isFinite(travel(line,best.i,j)))at.set(j,best);const e=entries.get(j);const coord=i=>line.directionKm?.[0]?.[i]??km[i];if(e&&(!best||e.v-coord(j)*2.4<best.v-coord(best.i)*2.4))best=e}
  best=null;for(let k=line.stops.length-1;k>=0;k--){const j=line.stops[k],x=at.get(j);if(best&&Number.isFinite(travel(line,best.i,j))&&(!x||best.v+travel(line,best.i,j)<x.v+travel(line,x.i,j)))at.set(j,best);const e=entries.get(j);const coord=i=>line.directionKm?.[1]?.[i]??-km[i];if(e&&(!best||e.v-coord(j)*2.4<best.v-coord(best.i)*2.4))best=e}
  }profile.scanMs+=performance.now()-scanStart;arrivals.set(p,at);if(depth===3)continue;
- const edgeStart=performance.now();const edges=geometry[p];for(const [i,offsets] of edgesByStop[p]){const e=at.get(i);if(!e)continue;const base=e.v+travel(line,e.i,i);profile.edges+=offsets.length;for(const z of offsets){const q=edges[z+1],j=edges[z+2],v=base+edges[z+3]+wait[q];const existing=next.get(q)?.get(j);if(existing&&existing.v<=v)continue;put(next,q,j,v,[...e.legs,[line,e.i,i]],e.originFactor)}}
+ const edgeStart=performance.now();const edges=geometry[p];for(const [i,offsets] of edgesByStop[p]){const e=at.get(i);if(!e)continue;const base=e.v+travel(line,e.i,i);profile.edges+=offsets.length;for(const z of offsets){const q=edges[z+1],j=edges[z+2];if(region&&plans[q].l.municipality!==region)continue;const v=base+edges[z+3]+wait[q];const existing=next.get(q)?.get(j);if(existing&&existing.v<=v)continue;put(next,q,j,v,[...e.legs,[line,e.i,i]],e.originFactor)}}
  profile.edgeMs+=performance.now()-edgeStart;}layers.push(arrivals);states=next;
  }}
  if(cache.has(b)){profile.hits++;return cache.get(b)}profile.od++;const lookupStart=performance.now();let best=null,cost=Infinity;
@@ -198,7 +200,7 @@ self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures
    let directSet=null,transferSet=null,directShare=0;
    if(best.legs.length===1){directSet=directOptions(directCandidates,best);directShare=1}
    else{
-    transferSet=transferOptions(best.legs);
+    transferSet=transferOptions(best.legs,region);
     // Compare a direct service set against the fastest transfer path when the
     // latter won the original search. Never add a needless, slower transfer
     // to an already competitive direct journey.
@@ -240,7 +242,15 @@ function collectLeg(option,options,hour,n,transfer,f){
  const id=hour+'|'+k;demandGroups.set(id,(demandGroups.get(id)||0)+n);
  if(flexibleRecorder&&k.includes(';')){const [p,i,j]=option.leg,alt=k.split(';').indexOf([ids.get(p),i,j].join(','));if(alt<0)throw Error('Brak wariantu relacji bazowej');flexibleRecorder.add(id,alt,n,transfer,f.kind,f.a,f.b)}
 }
-const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:key(f.a)})).sort((a,b)=>a.ak.localeCompare(b.ak));for(const f of orderedFlows){if(++flowDone%250===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=f.ak,b=key(f.b);if(a===b)continue;let n=f.n*share;const choice=choose(a,b);const walkingKm=byCell.directWalkKm?.(a,b);if(walkingKm!=null){const diversion=n*walkingDiversionShare(walkingKm*60/4.5,choice?.busMinutes??Infinity,access.directWalkLimit);if(diversion>0){walked+=diversion;n-=diversion;profile.walkedOD++}}if(!choice){unserved+=n;if(!byCell.has(a)||!byCell.has(b))unservedAccess+=n;missedFlows.push({a:f.a,b:f.b,n,kind:f.kind,hour:f.hour,reason:!byCell.has(a)&&!byCell.has(b)?'both':!byCell.has(a)?'origin':!byCell.has(b)?'destination':'connection',originLines:[...new Set((byCell.get(a)||[]).map(y=>y.p.l.name))],destinationLines:[...new Set((byCell.get(b)||[]).map(y=>y.p.l.name))],originWalkKm:byCell.has(a)?(byCell.get(a)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null,destinationWalkKm:byCell.has(b)?(byCell.get(b)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null});continue}const loadStart=performance.now();
+const analysisGroups=analysisMode?new Map():null;
+function analysisRecord(f,direct,changed,walked,minutes){
+ if(!analysisGroups)return;
+ const origin=f.originMunicipality,destination=f.destinationMunicipality,kind=f.kind||'other',k=JSON.stringify([origin,destination,kind]);
+ const v=analysisGroups.get(k)||{origin,destination,kind,potential:0,served:0,direct:0,changed:0,walked:0,minutes:0,from:[0,0],to:[0,0]};
+ const n=f.n*share;v.potential+=n;v.direct+=direct;v.changed+=changed;v.served+=direct+changed;v.walked+=walked;v.minutes+=minutes*(direct+changed);
+ for(let i=0;i<2;i++){v.from[i]+=f.a[i]*n;v.to[i]+=f.b[i]*n}analysisGroups.set(k,v);
+}
+const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:key(f.a)})).sort((a,b)=>a.ak.localeCompare(b.ak));for(const f of orderedFlows){if(++flowDone%250===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=f.ak,b=key(f.b);if(a===b)continue;let n=f.n*share,walkedPart=0;const strict=analysisMode==='isolated',blocked=strict&&(!f.originMunicipality||f.originMunicipality!==f.destinationMunicipality);const choice=blocked?null:choose(a,b,strict?f.originMunicipality:null);const walkingKm=byCell.directWalkKm?.(a,b);if(walkingKm!=null){const diversion=n*walkingDiversionShare(walkingKm*60/4.5,choice?.busMinutes??Infinity,access.directWalkLimit);if(diversion>0){walked+=diversion;walkedPart=diversion;n-=diversion;profile.walkedOD++}}if(!choice){analysisRecord(f,0,0,walkedPart,0);unserved+=n;if(!byCell.has(a)||!byCell.has(b))unservedAccess+=n;if(!analysisMode)missedFlows.push({a:f.a,b:f.b,n,kind:f.kind,hour:f.hour,reason:!byCell.has(a)&&!byCell.has(b)?'both':!byCell.has(a)?'origin':!byCell.has(b)?'destination':'connection',originLines:[...new Set((byCell.get(a)||[]).map(y=>y.p.l.name))],destinationLines:[...new Set((byCell.get(b)||[]).map(y=>y.p.l.name))],originWalkKm:byCell.has(a)?(byCell.get(a)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null,destinationWalkKm:byCell.has(b)?(byCell.get(b)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null});continue}const loadStart=performance.now();
   function board([p,i,j],n,minutes,transfer,option,options){
    if(!(n>0))return;
    p.dailyBoardings+=n;p.stopCounts??={};(p.stopCounts[i]??=[0,0])[0]+=n;(p.stopCounts[j]??=[0,0])[1]+=n;
@@ -252,11 +262,11 @@ const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:ke
    collectLeg(option,options,hour,n,transfer,f);
    if(p.l.circular&&i>j){load[i]+=n;load[p.l.path.length-1]-=n;load[0]+=n;load[j]-=n}else{load[Math.min(i,j)]+=n;load[Math.max(i,j)]-=n;}
   }
-  let accepted=0;
+  let accepted=0,acceptedDirect=0;
   if(choice.directSet){
    let directAccepted=0;
    for(const x of choice.directSet){const portion=n*choice.directShare*x.share*x.factor;directAccepted+=portion;board(x.leg,portion,f.hour*60+x.wait,false,x,choice.directSet)}
-   direct+=directAccepted;accepted+=directAccepted;
+   direct+=directAccepted;accepted+=directAccepted;acceptedDirect=directAccepted;
   }
   if(choice.transferSet){
    const transferAccepted=n*(1-choice.directShare)*choice.factor;changed+=transferAccepted;accepted+=transferAccepted;
@@ -279,8 +289,9 @@ const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:ke
     }
    }
   }
-  lostAccess+=Math.max(0,n-accepted);if(choice.split)profile.splitPassengers+=accepted;
+  analysisRecord(f,acceptedDirect,accepted-acceptedDirect,walkedPart,choice.busMinutes);lostAccess+=Math.max(0,n-accepted);if(choice.split)profile.splitPassengers+=accepted;
   profile.loadMs+=performance.now()-loadStart}
 
 
-Object.assign(profile,byCell.stats?.()||{});const output=plans.map(p=>({dailyBoardings:p.dailyBoardings,stopCounts:p.stopCounts,diag:p.diag,loads:p.loads})),flexibleBatch=flexibleRecorder?.finish();self.postMessage({done:true,plans:output,direct,changed,walked,unserved,unservedAccess,lostAccess,missedFlows,profile,demandGroups:collectGroups?demandGroups:null,flexibleBatch},[...output.flatMap(p=>p.loads.map(a=>a.buffer)),...(flexibleBatch?.slabs||[]).map(a=>a.buffer)])}catch(e){self.postMessage({error:e.message})}};
+Object.assign(profile,byCell.stats?.()||{});const output=plans.map(p=>({dailyBoardings:p.dailyBoardings,stopCounts:p.stopCounts,diag:p.diag,loads:p.loads})),flexibleBatch=flexibleRecorder?.finish();self.postMessage({done:true,plans:output,direct,changed,walked,unserved,unservedAccess,lostAccess,missedFlows,profile,analysisGroups,demandGroups:collectGroups?demandGroups:null,flexibleBatch},[...output.flatMap(p=>p.loads.map(a=>a.buffer)),...(flexibleBatch?.slabs||[]).map(a=>a.buffer)])}catch(e){self.postMessage({error:e.message})}};
+
