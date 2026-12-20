@@ -64,11 +64,26 @@ def select_network(data, time_limit=35.):
 
     row(((i, 1.) for i in range(n)), max_lines)
     row(((i, -1.) for i in range(n)), -1.)
+    required = data.get("required", [])
+    if not isinstance(required, list) or len(required) > 5000:
+        raise ValueError("Przekroczony limit ochrony miejsc")
+    protected = []
+    refs_required = 0
+    for group in required:
+        if not isinstance(group, list) or not group:
+            raise ValueError("Pusta grupa ochrony miejsca")
+        ids = sorted({idx(i, n) for i in group})
+        refs_required += len(ids)
+        if refs_required > MAX_REFERENCES:
+            raise ValueError("Przekroczony limit ochrony miejsc")
+        protected.append(ids)
+        row(((i, -1.) for i in ids), -1.)
     for j, (a, b) in enumerate(pair_indices):
         row(((n+j, 1.), (a, -1.)), 0.)
         row(((n+j, 1.), (b, -1.)), 0.)
 
     parsed = []
+    served_vars = []
     refs = 0
     for weight, direct, transfer in groups:
         w = number(weight, 0.000000001, 1e10)
@@ -89,8 +104,13 @@ def select_network(data, time_limit=35.):
             objective.append(-w*transfer_weight)
             row([(j, 1.)] + [(n+i, -1.) for i in t], 0.)
             variables.append(j)
+        served_vars.extend((j, -w) for j in variables)
         if len(variables) == 2:
             row(((j, 1.) for j in variables), 1.)
+
+    min_served = number(data.get("minServed", 0), 0., 1e15)
+    if min_served:
+        row(served_vars, -min_served)
 
     matrix = coo_matrix((np.asarray(vv), (np.asarray(rr), np.asarray(cc))),
                         shape=(len(upper), len(objective))).tocsc()
@@ -106,6 +126,9 @@ def select_network(data, time_limit=35.):
     if not 1 <= len(selected) <= max_lines or any(not math.isfinite(x) or abs(x-round(x)) > 1e-5 for x in values):
         return {"ok": False, "error": "MILP sieci: nieprawidłowy zestaw linii"}
 
+    if any(not selected.intersection(group) for group in protected):
+        return {"ok": False, "error": "MILP sieci: naruszona ochrona dostępności"}
+
     # Independently re-evaluate rounded line choices; never trust fractional
     # coverage variables (including those from a time-limited incumbent).
     active_pairs = {i for i, (a,b) in enumerate(pair_indices) if a in selected and b in selected}
@@ -115,6 +138,8 @@ def select_network(data, time_limit=35.):
             direct_demand += w
         elif active_pairs.intersection(t):
             transfer_demand += w
+    if direct_demand + transfer_demand + max(.001, min_served * 1e-8) < min_served:
+        return {"ok": False, "error": "MILP sieci: naruszony minimalny potencjał obsługi"}
     cost = sum(costs[i] for i in selected)
     score = direct_demand + transfer_weight*transfer_demand - cost
     gap = getattr(result, "mip_gap", None)

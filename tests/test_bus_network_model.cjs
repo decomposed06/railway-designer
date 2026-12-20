@@ -28,3 +28,16 @@ test('transfer requires both selected routes and is not double counted',()=>{
  assert.equal(model.verify(m,{ok:true,selected:[0,1,2],direct:100,transfer:0,cost:3,score:97}).transfer,0);
  assert.throws(()=>model.verify(m,{ok:true,selected:[0],direct:0,transfer:100,cost:1,score:74}),/bilans/);
 });
+
+test('zintegrowany wybór nie narzuca liczby linii i chroni dostępność oraz potencjał bazowy',()=>{
+ const routes=[{...route(5,['a','b'],['x']),serviceCost:5},
+  {...route(5,['b','c'],['x']),serviceCost:5},
+  {...route(10,['a','b','c'],['x']),serviceCost:6}];
+ const modelled=model.build(routes,[od('a','c',100),od('a','b',40)],{
+  limit:routes.length,preferredKm:10,compact:true,required:[[0,2],[1,2]],baselineIds:[0,1],loss:.02});
+ assert.equal(modelled.input.maxLines,3);
+ assert.equal(modelled.input.minServed,137.2);
+ const cost=modelled.input.costs[2];
+ assert.equal(model.verify(modelled,{ok:true,selected:[2],direct:140,transfer:0,cost,score:140-cost}).direct,140);
+ assert.throws(()=>model.verify(modelled,{ok:true,selected:[0]}),/ochronę/);
+});

@@ -54,6 +54,27 @@ class NetworkSelectionTests(unittest.TestCase):
                              text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(run.stdout)["selected"], [0])
 
+    def test_required_places_and_minimum_coverage(self):
+        # The unconstrained cost/benefit would skip the costly rural service,
+        # but the protected stop and the coverage floor forbid doing so.
+        payload = {"costs": [1, 200, 30], "pairs": [],
+                   "coverage": [[100, [0, 2], []], [20, [1, 2], []]],
+                   "required": [[1, 2]], "minServed": 118, "maxLines": 3}
+        r = select_network(payload)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["selected"], [2])
+        self.assertEqual(r["direct"], 120)
+        payload["minServed"] = 121
+        self.assertFalse(select_network(payload)["ok"])
+
+    def test_minimum_coverage_counts_transfer_only_once(self):
+        payload = {"costs": [1, 1, 1000], "pairs": [[0, 1]],
+                   "coverage": [[50, [2], [0]]], "required": [],
+                   "minServed": 51, "maxLines": 3}
+        self.assertFalse(select_network(payload)["ok"])
+        payload["minServed"] = 50
+        self.assertEqual(select_network(payload)["selected"], [0, 1])
+
     def test_validation(self):
         with self.assertRaises(ValueError):
             self.solve([1], [[10, [1], []]])
