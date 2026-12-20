@@ -11,7 +11,7 @@ $parts=[
  'education-health'=>'nwr["amenity"~"^(school|kindergarten|hospital|clinic|doctors|university|college)$"](area.city);nwr["building"="school"](area.city);nwr["name"~"(Zespół Szkół|Zespół Szkolno-Przedszkolny|Liceum|Technikum|Szkoła Branżowa|Szkoła Podstawowa|Gimnazjum)",i](area.city);',
  'shops'=>'nwr["shop"](area.city);',
  'workplaces'=>'nwr["office"](area.city);nwr["industrial"](area.city);nwr["landuse"~"^(industrial|commercial|retail|residential)$"](area.city);',
- 'transit'=>'nwr["public_transport"](area.city);nwr["highway"="bus_stop"](area.city);'
+ 'transit'=>'nwr["public_transport"](area.city);nwr["highway"="bus_stop"](area.city);nwr["railway"~"^(station|halt)$"](area.city);'
 ];
 $endpoints=getenv('OVERPASS_URL')?[getenv('OVERPASS_URL')]:['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'];
 $refresh=in_array('--refresh',$argv,true);
@@ -92,6 +92,7 @@ foreach ($data['elements'] as $e) {
     if(isset($t['shop'])) $categories[]='shop';
     if(isset($t['office'])||isset($t['industrial'])||in_array($t['landuse']??'',['industrial','commercial','retail'],true)) $categories[]='workplace';
     if(isset($t['public_transport'])||($t['highway']??'')==='bus_stop') $categories[]='transit';
+    if(in_array($t['railway']??'',['station','halt'],true)) $categories[]='rail';
     if(!$categories) continue;
     $geometry=null;
     if($e['type']==='node' && isset($e['lon'],$e['lat'])) $geometry=['type'=>'Point','coordinates'=>[$e['lon'],$e['lat']]];

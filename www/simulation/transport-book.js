@@ -9,7 +9,7 @@
  const chunk=(rows,n)=>Array.from({length:Math.ceil(rows.length/n)},(_,i)=>rows.slice(i*n,(i+1)*n));
  const byName=(a,b)=>String(a.name).localeCompare(String(b.name),'pl',{numeric:true});
  const color=s=>/^#[0-9a-f]{6}$/i.test(s||'')?s:'#315c87';
- const purpose={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',tourism:'Turystyka i kultura'};
+ const purpose={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',rail:'Kolej – dojazdy',tourism:'Turystyka i kultura'};
  const date=s=>s?new Date(s).toLocaleString('pl-PL',{timeZone:'Europe/Warsaw'}):'brak daty';
  const hour=h=>String(h).padStart(2,'0')+':00';
  const hRange=h=>hour(h)+'–'+hour(h+1);

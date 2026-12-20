@@ -30,6 +30,7 @@ def categories(t, road=False):
     if "shop" in t or t.get("building") == "mall": c.append("shop")
     if "office" in t or "industrial" in t or t.get("landuse") in ("industrial","commercial","retail"): c.append("workplace")
     if "public_transport" in t or t.get("highway") == "bus_stop": c.append("transit")
+    if t.get("railway") in ("station","halt"): c.append("rail")
     # Retain named institutions even if OSM has not yet tagged them as office=government.
     name = "".join(ch for ch in unicodedata.normalize("NFD", t.get("name", "").lower()) if not unicodedata.combining(ch)).replace("ł", "l")
     public_name = re.search(r"urz(ad|edu) (wojewodzki|powiatowy|miejski|miasta|gminy|dzielnicy|skarbow|pracy|stanu cywilnego)|starostwo|\b(zus|krus|nfz|pup|bom|usc)\b|zaklad ubezpieczen spolecznych|kasa rolniczego ubezpieczenia spolecznego|narodowy fundusz zdrowia|prokuratur|\bsad (rejonowy|okregowy|apelacyjny|administracyjny|wojewodzki|najwyzszy|w\b)|wydzial komunikacji|rejestracja pojazdow|prawa jazdy|biuro obslugi (mieszkancow|mieszkanca|interesantow)|centrum obslugi mieszkanc|wydzial spraw obywatelskich|spraw cudzoziemcow|wydzial paszportow|punkt paszportow|biuro paszportow|izba administracji skarbowej", name)

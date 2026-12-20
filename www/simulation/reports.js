@@ -1,9 +1,9 @@
 /* Reporting module. The simulator lives in an async IIFE, so dependencies
    are injected explicitly rather than assumed to be global. Mutable network
    state is obtained through getters at the time the report is opened. */
-function createSimulationReports({matomiStatus=()=>null,currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,kindergartenReport=()=>[],gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key,map,L,getLines,getReports,getOccupancy,cycleKm,getMissedSnapshot}){
+function createSimulationReports({matomiStatus=()=>null,currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,kindergartenReport=()=>[],railReport=()=>[],gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key,map,L,getLines,getReports,getOccupancy,cycleKm,getMissedSnapshot}){
 
-const rptLabels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',tourism:'Turystyka i kultura'};
+const rptLabels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',rail:'Kolej – dojazdy',tourism:'Turystyka i kultura'};
 const rptColors=['#2563eb','#0f766e','#c2410c','#7c3aed','#be123c','#475569'];
 const rptNum=n=>n==null||!Number.isFinite(Number(n))?'—':Number(n).toLocaleString('pl-PL',{maximumFractionDigits:1});
 const rptHour=h=>String(h).padStart(2,'0')+':00–'+String(h+1).padStart(2,'0')+':00';
@@ -249,7 +249,7 @@ function openNetworkReport(){
    if(t.composition)sec.append(rptEl('p','Szacowany udział emerytów: inne cele '+(100*t.composition.generalSenior).toFixed(0)+'%, medyczne '+(100*t.composition.medicalSenior).toFixed(0)+'%. Niepracujący odpowiednio '+(100*t.composition.generalInactive).toFixed(0)+'% i '+(100*t.composition.medicalInactive).toFixed(0)+'%.'));
    rptSimple(sec,['Grupa','Waga','Podróże','Potencjał KZ','Udział KZ (%)'],t.groups.map(g=>[g.label,g.weight,rptNum(g.raw),rptNum(g.potential),g.raw?(100*g.potential/g.raw).toFixed(2):'—']));
   }
-  const labels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',tourism:'Turystyka'};
+  const labels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',rail:'Kolej – dojazdy',tourism:'Turystyka'};
   for(const [title,field,keyFn,labelFn] of [['Cele podróży','purposes',v=>v.kind,v=>labels[v.kind]||v.kind],['Szpitale – konkretne obiekty','hospitals',v=>v.id,v=>v.name||v.id]]){
    const before=new Map((prev?.[field]||[]).map(v=>[keyFn(v),v])),now=new Map((cur[field]||[]).map(v=>[keyFn(v),v]));
    const list=[...new Set([...before.keys(),...now.keys()])].map(k=>{const x=before.get(k),y=now.get(k),oldN=prev?(x?.potential||0):null,newN=y?.potential||0;return {label:labelFn(y||x),oldN,newN,delta:prev?newN-oldN:null}});
@@ -336,7 +336,10 @@ function openNetworkReport(){
  const preschoolSection=win.section('Przedszkola'),preschools=kindergartenReport();
  preschoolSection.append(rptEl('p',preschools.length?'Przyjazdy 07–08, powroty 14–17. Podróże obejmują dzieci z opiekunami, bez podróży pracowników. Potencjał KZ przed stratami dojścia.':'Brak danych przedszkoli – wygeneruj potoki w nowym modelu.','rpt-muted'));
  rptTable(preschoolSection,[C('Przedszkole',r=>r.name,r=>rptPoint(win,r.p,r.name)),C('Dzieci zadeklarowane',r=>r.children),C('Dzieci przypisane',r=>r.assigned),C('Pracownicy',r=>r.workers),C('Podróże dzieci z opiekunami/dobę',r=>r.trips),C('Potencjał KZ/dobę',r=>r.potential),C('KZ rano os./h',r=>r.peakIn),C('KZ powrót – maks. os./h',r=>r.peakOut)],preschools,{sort:5,desc:true,search:'Nazwa przedszkola',searchBy:r=>[r.name]});
- win.actions.prepend(rptButton('Eksport JSON',()=>rptDownload('raport-sieci.json',JSON.stringify({current,previous:old,workplaceCoverage,preschools,removal,settlementPopulation,decisionReport})),'rpt-secondary'));
+ const railSection=win.section('Stacje kolejowe – dojazdy'),railStations=railReport();
+ railSection.append(rptEl('p',railStations.length?'Wymiana dobowa UTK to wsiadania i wysiadania. Podróże zewnętrzne i udział KZ są scenariuszem. Potencjał przed dojściem, bez podróży wewnętrznych już ujętych w modelu.':'Brak danych kolejowych – wygeneruj podróże po imporcie lub uzupełnieniu wymiany.','rpt-muted'));
+ rptTable(railSection,[C('Stacja',r=>r.name,r=>rptPoint(win,r.p,r.name)),C('Rok',r=>r.year),C('Źródło',r=>r.source),C('Wymiana / dobę',r=>r.daily),C('Podróże zewn.',r=>r.external),C('Przypisano do rejonów',r=>r.assigned),C('Brak rejonu',r=>r.unassigned),C('Udział KZ (%)',r=>r.share),C('Potencjał KZ',r=>r.potential)],railStations,{sort:8,desc:true,search:'Nazwa stacji',searchBy:r=>[r.name]});
+ win.actions.prepend(rptButton('Eksport JSON',()=>rptDownload('raport-sieci.json',JSON.stringify({current,previous:old,workplaceCoverage,preschools,railStations,removal,settlementPopulation,decisionReport})),'rpt-secondary'));
 }
 function showReportLine(line,parent=null){
  const d=line.diag||lineDiagnostics.get(line);if(!d||!Array.isArray(d.hours)||!Array.isArray(d.od)||!Array.isArray(d.jobs)){alert('Przelicz zapotrzebowanie całej sieci, aby uzyskać analizę tej linii.');return}

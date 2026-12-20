@@ -20,6 +20,7 @@
   if(Object.hasOwn(GROUPS,classification))return [[classification,1]];
   if(Object.hasOwn(GROUPS,f.travellerGroup))return [[f.travellerGroup,1]];
   if(f.kind==='work')return [['work',1]];
+  if(f.kind==='rail')return [['unknown',1]];
   // A generated kindergarten flow already includes escort(s). Use the same
   // probability for the child and escort, never assign their journeys separately.
   if(f.kind==='kindergarten')return [['preschool',1]];
@@ -41,7 +42,7 @@
   const rows=new WeakMap(),bins=new Map(),groups=Object.fromEntries(Object.entries(GROUPS).map(([k,[label]])=>[k,{key:k,label,weight:weights[k],raw:0,potential:0}]));
   let raw=0,fixed=0,available=0;
   function describe(f){
-   const parts=mix(f,diagnostics,composition,overrides),d=Number(density(f)),override=f.kind==='work'?diagnostics[f.poiId]?.transitShare:null;
+   const parts=mix(f,diagnostics,composition,overrides),d=Number(density(f)),override=f.kind==='work'?diagnostics[f.poiId]?.transitShare:f.kind==='rail'?diagnostics[f.poiId]?.railBusShare:null;
    const locked=typeof override==='number'&&Number.isFinite(override)&&override>=0&&override<=100?override/100:null;
    return {parts,locked,components:parts.map(([k,p])=>[k,p,weights[k]*Math.max(0,Number.isFinite(d)?d:1)])};
   }
@@ -49,7 +50,7 @@
    raw+=n;for(const [k,p,c] of r.components){const q=n*p;groups[k].raw+=q;if(r.locked!==null)fixed+=q*r.locked;else if(c>0){available+=q;bins.set(c,(bins.get(c)||0)+q)}}
   }
   const requested=target*raw,tol=Math.max(1e-7,raw*1e-10),lower=fixed,upper=fixed+available;
-  if(raw&&(requested<lower-tol||requested>upper+tol))throw Error('Docelowy udział KZ '+(100*target).toFixed(2)+'% jest niemożliwy przy ręcznych udziałach zakładów i wagach. Zakres: '+(100*lower/raw).toFixed(2)+'–'+(100*upper/raw).toFixed(2)+'%.');
+  if(raw&&(requested<lower-tol||requested>upper+tol))throw Error('Docelowy udział KZ '+(100*target).toFixed(2)+'% jest niemożliwy przy ręcznych udziałach zakładów, stacji i wagach. Zakres: '+(100*lower/raw).toFixed(2)+'–'+(100*upper/raw).toFixed(2)+'%.');
   const sorted=[...bins].sort((a,b)=>a[0]-b[0]);let lo=0,hi=sorted.length?1/sorted[0][0]:0;
   const total=s=>fixed+sorted.reduce((n,[v,count])=>n+Math.min(1,s*v)*count,0);
   for(let i=0;i<60;i++){const m=(lo+hi)/2;if(total(m)<requested)lo=m;else hi=m}
