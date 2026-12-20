@@ -33,3 +33,15 @@ assert.deepEqual(m.mix({kind:'school'},{}),[['unknown',1]]);
 const only=[{a,b,n:1,kind:'school',schoolType:'primary'},{a,b,n:1,kind:'school',schoolType:'secondary'}];
 near(m.create(only,{target:1,key}).summary.actual,100);
 console.log('traveller share: exact weighted shares excluding local cells, density, fixed workplace quotas, group mix, bounds, impossible targets and order invariance OK');
+const overrides={[m.generatorKey('school','primary')]:'secondaryMix',[m.generatorKey('clinic','clinic1')]:'senior',[m.generatorKey('school','secondary')]:'primary1',[m.generatorKey('work','factory')]:'senior'};
+const modified=records.map(f=>f.kind==='clinic'?{...f,poiId:'clinic1'}:f);
+const overrideShare=m.create(modified,{target:.2,key,diagnostics,overrides});
+near(overrideShare.summary.actual,20);near(overrideShare(modified[0]),.12);
+assert(overrideShare(modified[2])>overrideShare(modified[3]));
+assert.deepEqual(m.mix(modified[3],diagnostics,m.DEFAULT_MIX,overrides),[['primary1',1]]);
+assert.deepEqual(m.mix(modified[5],diagnostics,m.DEFAULT_MIX,overrides),[['senior',1]]);
+assert.deepEqual(m.mix({...modified[5],kind:'work'},diagnostics,m.DEFAULT_MIX,overrides),[['work',1]]);
+assert.deepEqual(m.normalizeOverrides({'bad':'senior',[m.generatorKey('school','a')]:'bad',[m.generatorKey('school','b')]:'primary'}),{[m.generatorKey('school','b')]:'primary'});
+console.log('generator overrides: separate purposes, manual classification, fixed quotas and target preserved');
+
+assert.equal(m.schoolType('PSP nr 26'),'primary');assert.equal(m.schoolType('SP 21'),'primary');assert.equal(m.schoolType('III LO'),'secondary');assert.equal(m.schoolType('ZSP nr 6'),'unknown');

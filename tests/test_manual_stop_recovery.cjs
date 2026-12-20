@@ -1,0 +1,11 @@
+const assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm');
+const source=fs.readFileSync('www/simulation/demand.js','utf8');
+const code=source.slice(source.indexOf('function manualForwardStops('),source.indexOf('function stopAccessCells('));
+const ctx=vm.createContext({currentDirections:l=>l.directionVariants,baseLineStops:l=>l.stops,stopKey:p=>p.map(x=>x.toFixed(5)).join(','),sharedStopIndex:new WeakMap()});
+vm.runInContext(code,ctx);
+const path=[[50,16],[50.01,16],[50.02,16],[50.03,16]];
+const line={path,stops:[0,3],excludedStops:['50.01000,16.00000','50.02000,16.00000'],manualDirections:true,directionVariants:[{stopPositions:[path[0],path[1],path[1],path[3]]}]};
+ctx.synchronizeStops([line]);assert.deepEqual(Array.from(ctx.lineStops(line)),[0,1,3]);
+line.directionVariants[0].stopPositions=[path[0],path[3]];ctx.synchronizeStops([line]);assert.deepEqual(Array.from(ctx.lineStops(line)),[0,3]);
+line.manualDirections=false;line.stops=[0,1,2,3];ctx.synchronizeStops([line]);assert.deepEqual(Array.from(ctx.lineStops(line)),[0,3]);
+console.log('manual stop recovery: directional choices beat stale exclusions, removal and automatic exclusion preserved');
