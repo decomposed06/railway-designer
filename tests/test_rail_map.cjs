@@ -7,7 +7,7 @@ const el=()=>({children:[],textContent:'',append(v){this.children.push(v)}});
 const layer={clearLayers(){markers.length=0}};
 const ctx={map:{getPane:n=>panes[n],createPane:n=>panes[n]={style:{}}}, L:{divIcon:o=>o,marker:(position,options)=>{
  const m={position,options,addTo(l){assert.equal(l,layer);markers.push(this);return this},bindTooltip(e,o){this.tooltip=e;this.tooltipOptions=o},bindPopup(fn){this.popup=fn}};return m;
-}},railLayer:layer,railOverrides:{},railSignature:()=> 'sig',railCurrentSignature:null,railStatus:el(),updateRailStatus(){},document:{createElement:el},poiDiagnostics:{x:{railAssigned:20,railBusPotential:5}}};
+}},railLayer:layer,railOverrides:{},railSignature:()=> 'sig',railCurrentSignature:null,railStatus:el(),updateRailStatus(){},document:{createElement:el},railReport:()=>[{id:'x',assigned:20,walked:15,bus:5,share:25,unserved:0,basis:'wybór przy przypisaniu'}]};
 vm.createContext(ctx);vm.runInContext(paneCode+drawCode,ctx);
 const z=Number(panes.railStations.style.zIndex);
 assert(z>690&&z<700,'above bus stops and canvas overlays, below popup pane');
@@ -19,6 +19,6 @@ assert.equal(markers.length,1);const mark=markers[0];
 assert.equal(mark.options.pane,'railStations');assert.equal(mark.options.interactive,true);assert.equal(mark.options.keyboard,true);assert.equal(mark.options.bubblingMouseEvents,false);
 assert.equal(mark.tooltip.textContent,st.name);assert.equal(mark.tooltipOptions.pane,'railStationTooltips');
 const popup=mark.popup().children.map(x=>x.textContent).join(' ');
-assert.match(popup,/Wałbrzych Centrum/);assert.match(popup,/599.5 os.\/dobę/);assert.match(popup,/20 dojazdów/);
+assert.match(popup,/Wałbrzych Centrum/);assert.match(popup,/599.5 os.\/dobę/);assert.match(popup,/20 dojazdów/);assert.match(popup,/autobusem 5/);assert.match(popup,/pieszo 15/);
 ctx.drawRailStations([],{available:true});assert.equal(markers.length,0);
 console.log('Rail map: interactive DOM markers above overlays, tooltip, popup and layer refresh OK');

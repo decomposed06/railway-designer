@@ -237,15 +237,15 @@ function openNetworkReport(){
   const signed=n=>Number.isFinite(n)?(n>=0?'+':'')+n.toFixed(3):'—';
   rptSimple(sec,['Wskaźnik','Poprzednio','Teraz','Różnica'],[
    ['Wszystkie podróże',rptNum(prev?.raw),rptNum(cur.raw),prev?signed(cur.raw-prev.raw):'—'],
-   ['Docelowy średni udział KZ (%)',prev?.travellerShare?.target??'—',cur.travellerShare?.target??'—','—'],
-   ['Obliczony średni udział KZ (%)',prev?.travellerShare?.actual?.toFixed(3)??'—',cur.travellerShare?.actual?.toFixed(3)??'—','—'],
+   ['Docelowy średni udział KZ poza dojazdami kolejowymi (%)',prev?.travellerShare?.target??'—',cur.travellerShare?.target??'—','—'],
+   ['Obliczony średni udział KZ poza dojazdami kolejowymi (%)',prev?.travellerShare?.actual?.toFixed(3)??'—',cur.travellerShare?.actual?.toFixed(3)??'—','—'],
    ['Potencjalny popyt KZ (między komórkami)',rptNum(prev?.potential),rptNum(cur.potential),prev?signed(cur.potential-prev.potential):'—'],
    ['Popyt wewnątrz komórki (pominięty)',rptNum(prev?.local),rptNum(cur.local),prev?signed(cur.local-prev.local):'—'],
    ['Bilans przypisania (wynik − wejście)',prev?signed(prev.delta):'—',signed(cur.delta),'—']
   ]);
   if(cur.travellerShare){
    const t=cur.travellerShare;sec.append(rptEl('h3','Grupy podróżnych – normalizacja udziału KZ'));
-   sec.append(rptEl('p','Udział ważony podróżami między komórkami, przed wyborem dojścia pieszego. Klasy i grupy są szacowane, nie pochodzą z lokalnych danych demograficznych. Grupa nieustalona obejmuje pozostałe podróże bez informacji o wieku. Ręczne udziały zakładów zachowano.'));
+   sec.append(rptEl('p','Udział ważony podróżami między komórkami, przed wyborem dojścia pieszego. Klasy i grupy są szacowane, nie pochodzą z lokalnych danych demograficznych. Grupa nieustalona obejmuje pozostałe podróże bez informacji o wieku. Ręczne udziały zakładów zachowano. Dojazdy kolejowe nie wchodzą do normalizacji: są rozdzielane między dojście piesze a autobus według dostępności i czasu.'));
    if(t.composition)sec.append(rptEl('p','Szacowany udział emerytów: inne cele '+(100*t.composition.generalSenior).toFixed(0)+'%, medyczne '+(100*t.composition.medicalSenior).toFixed(0)+'%. Niepracujący odpowiednio '+(100*t.composition.generalInactive).toFixed(0)+'% i '+(100*t.composition.medicalInactive).toFixed(0)+'%.'));
    rptSimple(sec,['Grupa','Waga','Podróże','Potencjał KZ','Udział KZ (%)'],t.groups.map(g=>[g.label,g.weight,rptNum(g.raw),rptNum(g.potential),g.raw?(100*g.potential/g.raw).toFixed(2):'—']));
   }
@@ -337,8 +337,8 @@ function openNetworkReport(){
  preschoolSection.append(rptEl('p',preschools.length?'Przyjazdy 07–08, powroty 14–17. Podróże obejmują dzieci z opiekunami, bez podróży pracowników. Potencjał KZ przed stratami dojścia.':'Brak danych przedszkoli – wygeneruj potoki w nowym modelu.','rpt-muted'));
  rptTable(preschoolSection,[C('Przedszkole',r=>r.name,r=>rptPoint(win,r.p,r.name)),C('Dzieci zadeklarowane',r=>r.children),C('Dzieci przypisane',r=>r.assigned),C('Pracownicy',r=>r.workers),C('Podróże dzieci z opiekunami/dobę',r=>r.trips),C('Potencjał KZ/dobę',r=>r.potential),C('KZ rano os./h',r=>r.peakIn),C('KZ powrót – maks. os./h',r=>r.peakOut)],preschools,{sort:5,desc:true,search:'Nazwa przedszkola',searchBy:r=>[r.name]});
  const railSection=win.section('Stacje kolejowe – dojazdy'),railStations=railReport();
- railSection.append(rptEl('p',railStations.length?'Wymiana dobowa UTK to wsiadania i wysiadania. Podróże zewnętrzne i udział KZ są scenariuszem. Potencjał przed dojściem, bez podróży wewnętrznych już ujętych w modelu.':'Brak danych kolejowych – wygeneruj podróże po imporcie lub uzupełnieniu wymiany.','rpt-muted'));
- rptTable(railSection,[C('Stacja',r=>r.name,r=>rptPoint(win,r.p,r.name)),C('Rok',r=>r.year),C('Źródło',r=>r.source),C('Wymiana / dobę',r=>r.daily),C('Podróże zewn.',r=>r.external),C('Przypisano do rejonów',r=>r.assigned),C('Brak rejonu',r=>r.unassigned),C('Udział KZ (%)',r=>r.share),C('Potencjał KZ',r=>r.potential)],railStations,{sort:8,desc:true,search:'Nazwa stacji',searchBy:r=>[r.name]});
+ railSection.append(rptEl('p',railStations.length?'Wymiana dobowa UTK to wsiadania i wysiadania. Udział podróży zewnętrznych jest założeniem. Wszystkie te podróże uczestniczą w wyborze pieszo/autobusem. Udział autobusu to wynik ostatniego przypisania, a piesze obejmują również lokalne podróże w jednej komórce. Przy MILP ze stałym popytem wybór dotyczy taktu bazowego, nie końcowego rozkładu.':'Brak danych kolejowych – wygeneruj podróże po imporcie lub uzupełnieniu wymiany.','rpt-muted'));
+ rptTable(railSection,[C('Stacja',r=>r.name,r=>rptPoint(win,r.p,r.name)),C('Rok',r=>r.year),C('Źródło',r=>r.source),C('Wymiana / dobę',r=>r.daily),C('Podróże zewn.',r=>r.external),C('Przypisano do rejonów',r=>r.assigned),C('Brak rejonu',r=>r.unassigned),C('Pieszo',r=>r.walked),C('Autobusem',r=>r.bus),C('Brak obsługi',r=>r.unserved),C('Udział autobusu (%)',r=>r.share),C('Podstawa wyboru',r=>r.basis)],railStations,{sort:7,desc:true,search:'Nazwa stacji',searchBy:r=>[r.name]});
  win.actions.prepend(rptButton('Eksport JSON',()=>rptDownload('raport-sieci.json',JSON.stringify({current,previous:old,workplaceCoverage,preschools,railStations,removal,settlementPopulation,decisionReport})),'rpt-secondary'));
 }
 function showReportLine(line,parent=null){

@@ -56,13 +56,13 @@
   samples.forEach((v,i)=>{const x=60+i*320;flowBody+='<path d="M'+x+' 1184h65" stroke="'+red+'" stroke-width="'+(.7+10*Math.sqrt(v))+'" stroke-linecap="round"/>'+t(x+79,1192,fmt(loads.max*v),24,ink,700)});
   flowBody+=t(60,1232,'Pasażerowie na odcinku / dobę, suma obu kierunków i identycznych odcinków.',20,muted);
   let stats='';
-  const metrics=[['Podróże autobusem / dobę',verified.served],['Potencjalne podróże KZ / dobę',share.potential],['Wejścia do autobusów / dobę',tot.boarding],['Liczba linii',tot.lines],['Przystanki',tot.stops],['Pojazdy w planie',tot.buses]];
+  const metrics=[['Podróże autobusem / dobę',verified.served],['Potencjalne podróże KZ / dobę',share.totalPotential??share.potential],['Wejścia do autobusów / dobę',tot.boarding],['Liczba linii',tot.lines],['Przystanki',tot.stops],['Pojazdy w planie',tot.buses]];
   metrics.forEach(([label,value],i)=>{const x=60+(i%2)*490,y=200+Math.floor(i/2)*174;stats+=rect(x,y,470,154,'#fff',16)+t(x+24,y+72,fmt(value),57,ink,700)+t(x+24,y+119,label,25,muted)});
   stats+=t(60,771,'Struktura taboru',34,ink,700);
   let x=60;const types=Object.entries(report.fleet?.byType||{}).filter(([,v])=>v.buses>0),colors=['#087e83','#517ba0','#d17844','#87949d'];
   types.forEach(([k,v],i)=>{const w=960*v.buses/Math.max(1,tot.buses);stats+=rect(x,805,w,52,colors[i%4]);if(w>70)stats+=t(x+w/2,840,fmt(v.buses),25,'#fff',700,'middle');x+=w});
   types.forEach(([k,v],i)=>{const y=902+i*43;stats+=rect(60,y-18,24,24,colors[i%4],4)+t(100,y+2,v.label,25,ink)+t(1020,y+2,fmt(v.buses)+' poj.',25,ink,700,'end')});
-  stats+=t(60,1095,'Potencjalny udział komunikacji zbiorowej: '+pct(share.actual),29,teal,700)+t(60,1138,'Linie przeciążone: '+fmt(tot.overloaded)+'  •  Długość tras: '+fmt(tot.km)+' km',25,ink)+t(60,1185,'Wejścia obejmują każde wejście po przesiadce; podróż liczymy raz.',21,muted)+t(60,1225,'Plan pojemnościowy nie jest jeszcze gotowym rozkładem jazdy.',21,muted);
+  stats+=t(60,1095,(share.railRaw?'Udział KZ poza dojazdami kolejowymi: ':'Potencjalny udział komunikacji zbiorowej: ')+pct(share.actual),29,teal,700)+t(60,1138,'Linie przeciążone: '+fmt(tot.overloaded)+'  •  Długość tras: '+fmt(tot.km)+' km',25,ink)+t(60,1185,'Wejścia obejmują każde wejście po przesiadce; podróż liczymy raz.',21,muted)+t(60,1225,'Plan pojemnościowy nie jest jeszcze gotowym rozkładem jazdy.',21,muted);
   const groups=share.groups,step=Math.min(82,Math.floor(905/groups.length)),barX=450,barW=455,start=236;
   let chart=t(60,210,'Grupa podróżnych',22,muted,700)+t(1020,210,'Udział KZ',22,muted,700,'end');
   const targetX=barX+barW*Math.min(100,Math.max(0,share.target))/100;
@@ -70,7 +70,7 @@
    const g=groups[i],y=start+i*step,v=g.raw>0?100*g.potential/g.raw:NaN,label=g.key==='secondary'?'Szkoła średnia (<18 lat)':g.key==='secondaryAdult'?'Szkoła średnia (18+ lat)':g.label;
    chart+=t(60,y+30,label,23,ink)+rect(barX,y+8,barW,27,'#dde6e9',5)+rect(barX,y+8,barW*(Number.isFinite(v)?Math.max(0,Math.min(100,v))/100:0),27,teal,5)+t(1020,y+30,pct(v),25,ink,700,'end');
   }
-  chart+='<path d="M'+targetX+' '+start+' V'+(start+step*groups.length-15)+'" stroke="#173449" stroke-width="2" stroke-dasharray="6 5"/>'+t(60,1176,'Średnia ważona: '+pct(share.actual)+'  •  Cel: '+pct(share.target),29,teal,700)+t(60,1217,'Szacunki według grup i celu podróży, nie lokalne badanie ankietowe.',21,muted);
+  chart+='<path d="M'+targetX+' '+start+' V'+(start+step*groups.length-15)+'" stroke="#173449" stroke-width="2" stroke-dasharray="6 5"/>'+t(60,1176,'Średnia ważona: '+pct(share.actual)+'  •  Cel: '+pct(share.target),29,teal,700)+t(60,1217,(share.railRaw?'Poza dojazdami kolejowymi; szacunki, nie badanie ankietowe.':'Szacunki według grup i celu podróży, nie lokalne badanie ankietowe.'),21,muted);
   const subtitle='Region wałbrzysko-świdnicki';
   return [
    ['01-siec-autobusowa.png','Projekt sieci autobusowej',frame('Projekt sieci autobusowej',subtitle,networkBody,report,source)],

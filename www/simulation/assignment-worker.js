@@ -78,6 +78,13 @@ function walkingDiversionShare(walkMinutes,busMinutes,limit){
  const taper=Math.min(1,(limit-walkMinutes)/Math.min(3,limit));
  return taper*Math.min(.95,1/(1+Math.exp((walkMinutes-busMinutes)/3)));
 }
+// Railway passengers have already chosen the train; compare their local leg
+// using actual walking and estimated door-to-door bus travel time, not a
+// demographic modal-share assumption.
+function railWalkingShare(walkMinutes,busMinutes,limit){
+ return Number.isFinite(walkMinutes)&&limit>0&&walkMinutes<=limit&&(!Number.isFinite(busMinutes)||walkMinutes<=busMinutes)?1:0;
+}
+
 self.onmessage=async({data:{plans,flows,share,geometry,buildOnly,walkingFeatures,access,buildAccess,choicePenalty=30,collectGroups=false,collectDetails=false,analysisMode=null}})=>{try{const started=performance.now();const tick=async(label,n,total)=>{const elapsed=(performance.now()-started)/1000;self.postMessage({progress:true,label,n,total,elapsed})};
  if(buildAccess){const packed=await packAccess(plans,access,tick,walkingFeatures);if(!packed){self.postMessage({done:true,access:null});return}const buffers=[packed.offsets.buffer,packed.walkOffsets.buffer,packed.walkDest.buffer,packed.walkDistance.buffer,...packed.slabs.flatMap(s=>[s.stop.buffer,s.distance.buffer,s.factor.buffer])].filter(b=>b instanceof ArrayBuffer);self.postMessage({done:true,access:packed},buffers);return}
  if(buildOnly){
@@ -250,7 +257,13 @@ function analysisRecord(f,direct,changed,walked,minutes){
  const n=f.n*share;v.potential+=n;v.direct+=direct;v.changed+=changed;v.served+=direct+changed;v.walked+=walked;v.minutes+=minutes*(direct+changed);
  for(let i=0;i<2;i++){v.from[i]+=f.a[i]*n;v.to[i]+=f.b[i]*n}analysisGroups.set(k,v);
 }
-const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:key(f.a)})).sort((a,b)=>a.ak.localeCompare(b.ak));for(const f of orderedFlows){if(++flowDone%250===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=f.ak,b=key(f.b);if(a===b)continue;let n=f.n*share,walkedPart=0;const strict=analysisMode==='isolated',blocked=strict&&(!f.originMunicipality||f.originMunicipality!==f.destinationMunicipality);const choice=blocked?null:choose(a,b,strict?f.originMunicipality:null);const walkingKm=byCell.directWalkKm?.(a,b);if(walkingKm!=null){const diversion=n*walkingDiversionShare(walkingKm*60/4.5,choice?.busMinutes??Infinity,access.directWalkLimit);if(diversion>0){walked+=diversion;walkedPart=diversion;n-=diversion;profile.walkedOD++}}if(!choice){analysisRecord(f,0,0,walkedPart,0);unserved+=n;if(!byCell.has(a)||!byCell.has(b))unservedAccess+=n;if(!analysisMode)missedFlows.push({a:f.a,b:f.b,n,kind:f.kind,hour:f.hour,reason:!byCell.has(a)&&!byCell.has(b)?'both':!byCell.has(a)?'origin':!byCell.has(b)?'destination':'connection',originLines:[...new Set((byCell.get(a)||[]).map(y=>y.p.l.name))],destinationLines:[...new Set((byCell.get(b)||[]).map(y=>y.p.l.name))],originWalkKm:byCell.has(a)?(byCell.get(a)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null,destinationWalkKm:byCell.has(b)?(byCell.get(b)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null});continue}const loadStart=performance.now();
+const railStations={};
+function recordRail(f,walked,bus,unserved,lost){
+ if(f.kind!=='rail'||f.poiId==null)return;
+ const r=railStations[f.poiId]??={potential:0,walked:0,bus:0,unserved:0,lost:0};
+ r.potential+=f.n*share;r.walked+=walked;r.bus+=bus;r.unserved+=unserved;r.lost+=lost;
+}
+const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:key(f.a)})).sort((a,b)=>a.ak.localeCompare(b.ak));for(const f of orderedFlows){if(++flowDone%250===0||flowDone===flows.length)await tick('Przypisywanie podróży',flowDone,flows.length);const a=f.ak,b=key(f.b);if(a===b)continue;let n=f.n*share,walkedPart=0;const strict=analysisMode==='isolated',blocked=strict&&(!f.originMunicipality||f.originMunicipality!==f.destinationMunicipality);const choice=blocked?null:choose(a,b,strict?f.originMunicipality:null);const walkingKm=byCell.directWalkKm?.(a,b);if(walkingKm!=null){const diversion=n*(f.kind==='rail'?railWalkingShare:walkingDiversionShare)(walkingKm*60/4.5,choice?.busMinutes??Infinity,access.directWalkLimit);if(diversion>0){walked+=diversion;walkedPart=diversion;n-=diversion;profile.walkedOD++}}if(!choice){recordRail(f,walkedPart,0,n,0);analysisRecord(f,0,0,walkedPart,0);unserved+=n;if(!byCell.has(a)||!byCell.has(b))unservedAccess+=n;if(!analysisMode&&n>0)missedFlows.push({a:f.a,b:f.b,n,kind:f.kind,hour:f.hour,reason:!byCell.has(a)&&!byCell.has(b)?'both':!byCell.has(a)?'origin':!byCell.has(b)?'destination':'connection',originLines:[...new Set((byCell.get(a)||[]).map(y=>y.p.l.name))],destinationLines:[...new Set((byCell.get(b)||[]).map(y=>y.p.l.name))],originWalkKm:byCell.has(a)?(byCell.get(a)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null,destinationWalkKm:byCell.has(b)?(byCell.get(b)||[]).reduce((m,y)=>Math.min(m,y.d),Infinity):null});continue}const loadStart=performance.now();
   function board([p,i,j],n,minutes,transfer,option,options){
    if(!(n>0))return;
    p.dailyBoardings+=n;p.stopCounts??={};(p.stopCounts[i]??=[0,0])[0]+=n;(p.stopCounts[j]??=[0,0])[1]+=n;
@@ -289,9 +302,12 @@ const missedFlows=[];let flowDone=0;const orderedFlows=flows.map(f=>({...f,ak:ke
     }
    }
   }
-  analysisRecord(f,acceptedDirect,accepted-acceptedDirect,walkedPart,choice.busMinutes);lostAccess+=Math.max(0,n-accepted);if(choice.split)profile.splitPassengers+=accepted;
+  let lost=Math.max(0,n-accepted);
+  if(f.kind==='rail'&&walkingKm!=null&&access.directWalkLimit>0&&walkingKm*60/4.5<=access.directWalkLimit){walked+=lost;walkedPart+=lost;lost=0;}
+  recordRail(f,walkedPart,accepted,0,lost);
+  analysisRecord(f,acceptedDirect,accepted-acceptedDirect,walkedPart,choice.busMinutes);lostAccess+=lost;if(choice.split)profile.splitPassengers+=accepted;
   profile.loadMs+=performance.now()-loadStart}
 
 
-Object.assign(profile,byCell.stats?.()||{});const output=plans.map(p=>({dailyBoardings:p.dailyBoardings,stopCounts:p.stopCounts,diag:p.diag,loads:p.loads})),flexibleBatch=flexibleRecorder?.finish();self.postMessage({done:true,plans:output,direct,changed,walked,unserved,unservedAccess,lostAccess,missedFlows,profile,analysisGroups,demandGroups:collectGroups?demandGroups:null,flexibleBatch},[...output.flatMap(p=>p.loads.map(a=>a.buffer)),...(flexibleBatch?.slabs||[]).map(a=>a.buffer)])}catch(e){self.postMessage({error:e.message})}};
+Object.assign(profile,byCell.stats?.()||{});const output=plans.map(p=>({dailyBoardings:p.dailyBoardings,stopCounts:p.stopCounts,diag:p.diag,loads:p.loads})),flexibleBatch=flexibleRecorder?.finish();self.postMessage({done:true,plans:output,direct,changed,walked,unserved,unservedAccess,lostAccess,missedFlows,profile,railStations,analysisGroups,demandGroups:collectGroups?demandGroups:null,flexibleBatch},[...output.flatMap(p=>p.loads.map(a=>a.buffer)),...(flexibleBatch?.slabs||[]).map(a=>a.buffer)])}catch(e){self.postMessage({error:e.message})}};
 
