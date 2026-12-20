@@ -29,3 +29,11 @@ test('feeder extension keeps the former terminal and all previous stops',()=>{
  assert.equal(m.prependFeeder(l,k,[0,2],[0,2],p=>p.join(','),4),null);
  assert.equal(m.prependFeeder(l,{km:1,path:[[1,3],[1,1]]},[0,2],[0,1],p=>p.join(','),10),null);
 });
+
+test('default slimming settings and user-defined thresholds are valid',()=>{
+ assert.deepEqual(m.parseSettings('2','150'),{lossTolerance:.02,thresholdBoardings:150});
+ assert.deepEqual(m.parseSettings('0','1'),{lossTolerance:0,thresholdBoardings:1});
+ assert.deepEqual(m.parseSettings('2.25','100'),{lossTolerance:.0225,thresholdBoardings:100});
+ for(const v of ['',-1,11,NaN,null])assert.throws(()=>m.parseSettings(v,150),/utrata/);
+ for(const v of ['',0,10001,1.5,NaN,null])assert.throws(()=>m.parseSettings(2,v),/Próg/);
+});

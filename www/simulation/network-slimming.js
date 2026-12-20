@@ -64,5 +64,14 @@
   return {path,km:line.km+link.km,stops,shift};
  }
  function costs(fleet,km){return 1+2*Math.max(0,fleet)+Math.max(0,km)/50}
- return {build,verify,preservesComponents,prependFeeder,costs};
+ function parseSettings(rawLoss,rawThreshold){
+  const validRaw=v=>(typeof v==='string'&&v.trim()!=='')||typeof v==='number';
+  const percent=Number(rawLoss),threshold=Number(rawThreshold);
+  if(!validRaw(rawLoss)||!Number.isFinite(percent)||percent<0||percent>10)
+   throw Error('Dopuszczalna utrata podróży: wpisz liczbę od 0 do 10%.');
+  if(!validRaw(rawThreshold)||!Number.isInteger(threshold)||threshold<1||threshold>10000)
+   throw Error('Próg kandydatów: wpisz całkowitą liczbę od 1 do 10000 wsiadań/dobę.');
+  return {lossTolerance:percent/100,thresholdBoardings:threshold};
+ }
+ return {build,verify,preservesComponents,prependFeeder,costs,parseSettings};
 });

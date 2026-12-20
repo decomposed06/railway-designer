@@ -285,9 +285,9 @@ for(const [v,label] of [['milp','MILP – wybór zestawu linii'],['greedy','Popr
 generationLabel.append(generationMode);generationGroup.append(generationLabel);generationCost.type='number';generationCost.min=.1;generationCost.max=10;generationCost.step=.1;generationCost.value=1;
 designField(generationGroup,generationCost,'Waga kosztu tras (×)','Wyższa wartość premiuje krótszą i mniej rozbudowaną sieć. Dotyczy tylko etapu MILP wyboru przebiegów, nie kosztu taboru. Domyślnie 1.');
 const slimGroup=designGroup('Odchudzanie sieci'),slimLoss=document.createElement('input'),slimThreshold=document.createElement('input'),compactFeeders=document.createElement('input'),autoSlim=document.createElement('input');
-slimLoss.type='number';slimLoss.min=0;slimLoss.max=10;slimLoss.step=.5;slimLoss.value=2;
+slimLoss.type='number';slimLoss.min=0;slimLoss.max=10;slimLoss.step='any';slimLoss.value=2;
 designField(slimGroup,slimLoss,'Maks. utrata podróży (%)','Weryfikacja względem pełnego przypisania bazowego przy tym samym takcie 30 min. Jeżeli strata jest większa, przywracamy linie.');
-slimThreshold.type='number';slimThreshold.min=1;slimThreshold.max=10000;slimThreshold.step=10;slimThreshold.value=150;
+slimThreshold.type='number';slimThreshold.min=1;slimThreshold.max=10000;slimThreshold.step=1;slimThreshold.value=150;
 designField(slimGroup,slimThreshold,'Kandydaci poniżej wsiadań/dobę','Chroni linie z większym popytem i trasy ręczne. Próg dotyczy zarówno zachowanych wyników, jak i nowego przypisania bazowego.');
 compactFeeders.type='checkbox';compactFeeders.checked=true;designField(slimGroup,compactFeeders,'Łącz dowozy','Przed utworzeniem nowej linii spróbuj przedłużyć istniejącą linię dowozową bez usuwania jej dotychczasowych przystanków.');
 autoSlim.type='checkbox';autoSlim.checked=true;designField(slimGroup,autoSlim,'Po generowaniu','Po zapisaniu nowej sieci uruchom dodatkowo MILP redukcji i pokaż wynik do zatwierdzenia.');
@@ -1038,9 +1038,9 @@ function slimmingComponents(links,selection){
 async function slimCurrentNetwork(){
  if(!canEdit||generate.disabled||recalcFreq.disabled||optimizingAll||activeEditor||demandRestorePending||demandGenerating||!serverReady||serverFailed)return;
  if(lines.length<2||!flows.length){alert('Wczytaj sieć i wygeneruj potoki podróży.');return}
- if(!slimLoss.checkValidity()||!slimThreshold.checkValidity()||slimLoss.value===''||slimThreshold.value===''){alert('Sprawdź parametry odchudzania.');return}
+ let params;try{params=networkSlimmingModel.parseSettings(slimLoss.value,slimThreshold.value)}catch(e){designSettings.open=true;alert(e.message);return}
  if(lines.some(l=>!Number.isFinite(l.dailyBoardings))){alert('Najpierw wykonaj przeliczenie częstotliwości obecnej sieci.');return}
- const original=lines,lossTolerance=Number(slimLoss.value)/100,thresholdBoardings=Number(slimThreshold.value);
+ const original=lines,{lossTolerance,thresholdBoardings}=params;
  const before=latestReport||networkReport(original),oldTotals=slimmingTotals(original);
  const oldStats={...frequencyPlan},oldMissed={snapshot:missedSnapshot,flows:missedFlows,historical:showHistoricalMissed,buttonHidden:historicalMissedButton.hidden};
  const oldGeometry=assignmentGeometryCache;
