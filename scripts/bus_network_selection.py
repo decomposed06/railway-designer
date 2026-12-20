@@ -1,0 +1,124 @@
+"""MILP for choosing road-routed candidate lines before the fleet solve.
+
+All demand is daily KZ demand. Each OD group is credited at most once;
+a transfer itinerary needs both of its lines. Costs are relative planning
+penalties, not actual vehicle-kilometres or a timetable.
+"""
+import math
+from array import array
+
+MAX_LINES = 2000
+MAX_PAIRS = 20000
+MAX_GROUPS = 50000
+MAX_REFERENCES = 500000
+
+
+def select_network(data, time_limit=35.):
+    import numpy as np
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    from scipy.sparse import coo_matrix
+
+    def number(x, lo, hi):
+        if type(x) not in (int, float) or not math.isfinite(x) or not lo <= x <= hi:
+            raise ValueError("Nieprawidłowa wartość modelu sieci")
+        return float(x)
+
+    def idx(x, size):
+        if type(x) is not int or not 0 <= x < size:
+            raise ValueError("Nieprawidłowy indeks modelu sieci")
+        return x
+
+    costs, pairs, groups = (data[k] for k in ("costs", "pairs", "coverage"))
+    if not (1 <= len(costs) <= MAX_LINES and len(pairs) <= MAX_PAIRS
+            and 1 <= len(groups) <= MAX_GROUPS):
+        raise ValueError("Przekroczony limit wielkości modelu sieci")
+    n = len(costs)
+    max_lines = data["maxLines"]
+    if type(max_lines) is not int or not 1 <= max_lines <= n:
+        raise ValueError("Nieprawidłowy limit liczby linii")
+    costs = [number(v, 0.000001, 1e9) for v in costs]
+    transfer_weight = number(data.get("transferWeight", .75), 0., 1.)
+    pair_indices = []
+    for a, b in pairs:
+        a, b = idx(a, n), idx(b, n)
+        if a == b:
+            raise ValueError("Przesiadka na tę samą linię")
+        pair_indices.append((a, b))
+    if len(set(tuple(sorted(p)) for p in pair_indices)) != len(pair_indices):
+        raise ValueError("Powtórzona para linii")
+
+    # First n variables are binary routes. The next variables activate pairs;
+    # if both routes are active, their (continuous) activation can reach one.
+    # OD direct / transfer credit is continuous in [0,1] and never exceeds one.
+    objective = costs + [0.] * len(pairs)
+    rr, cc, vv = array("i"), array("i"), array("d")
+    upper = []
+
+    def row(coeffs, ub):
+        r = len(upper)
+        upper.append(ub)
+        for c, v in coeffs:
+            rr.append(r)
+            cc.append(c)
+            vv.append(v)
+
+    row(((i, 1.) for i in range(n)), max_lines)
+    row(((i, -1.) for i in range(n)), -1.)
+    for j, (a, b) in enumerate(pair_indices):
+        row(((n+j, 1.), (a, -1.)), 0.)
+        row(((n+j, 1.), (b, -1.)), 0.)
+
+    parsed = []
+    refs = 0
+    for weight, direct, transfer in groups:
+        w = number(weight, 0.000000001, 1e10)
+        d = sorted({idx(i, n) for i in direct})
+        t = sorted({idx(i, len(pairs)) for i in transfer})
+        refs += len(d) + len(t)
+        if not (d or t) or refs > MAX_REFERENCES:
+            raise ValueError("Przekroczony limit relacji modelu sieci")
+        parsed.append((w, d, t))
+        variables = []
+        if d:
+            j = len(objective)
+            objective.append(-w)
+            row([(j, 1.)] + [(i, -1.) for i in d], 0.)
+            variables.append(j)
+        if t:
+            j = len(objective)
+            objective.append(-w*transfer_weight)
+            row([(j, 1.)] + [(n+i, -1.) for i in t], 0.)
+            variables.append(j)
+        if len(variables) == 2:
+            row(((j, 1.) for j in variables), 1.)
+
+    matrix = coo_matrix((np.asarray(vv), (np.asarray(rr), np.asarray(cc))),
+                        shape=(len(upper), len(objective))).tocsc()
+    result = milp(np.asarray(objective),
+                  integrality=np.r_[np.ones(n), np.zeros(len(objective)-n)],
+                  bounds=Bounds(0., 1.),
+                  constraints=LinearConstraint(matrix, -np.inf, np.asarray(upper)),
+                  options={"time_limit": time_limit, "mip_rel_gap": .01})
+    if result.x is None or result.status not in (0, 1):
+        return {"ok": False, "error": "MILP sieci: brak rozwiązania dopuszczalnego"}
+    values = result.x[:n]
+    selected = {i for i, x in enumerate(values) if x > .5}
+    if not 1 <= len(selected) <= max_lines or any(not math.isfinite(x) or abs(x-round(x)) > 1e-5 for x in values):
+        return {"ok": False, "error": "MILP sieci: nieprawidłowy zestaw linii"}
+
+    # Independently re-evaluate rounded line choices; never trust fractional
+    # coverage variables (including those from a time-limited incumbent).
+    active_pairs = {i for i, (a,b) in enumerate(pair_indices) if a in selected and b in selected}
+    direct_demand = transfer_demand = 0.
+    for w, d, t in parsed:
+        if selected.intersection(d):
+            direct_demand += w
+        elif active_pairs.intersection(t):
+            transfer_demand += w
+    cost = sum(costs[i] for i in selected)
+    score = direct_demand + transfer_weight*transfer_demand - cost
+    gap = getattr(result, "mip_gap", None)
+    return {"ok": True, "selected": sorted(selected), "optimal": result.status == 0,
+            "gap": float(gap) if gap is not None and math.isfinite(gap) else None,
+            "direct": direct_demand, "transfer": transfer_demand,
+            "cost": cost, "score": score, "modeledDemand": sum(w for w, _, _ in parsed)}
