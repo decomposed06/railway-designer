@@ -109,10 +109,10 @@
   for(const s of stops.values()){s.name=[...s.names].sort((a,b)=>b[1]-a[1]||natural(a[0],b[0]))[0]?.[0]||'Przystanek '+s.p.map(v=>v.toFixed(5)).join(', ')}
   return {stops,lineData};
  }
- function buildRoutes(lineData,stops,project,routeGrid){
+ function buildRoutes(lineData,stops,project,routeGrid,compact=false){
   const shared=new Map();
   for(const d of lineData)for(const e of d.edges){if(!shared.has(e))shared.set(e,[]);shared.get(e).push(d.i)}
-  const laneGap=6.4,stroke=4.5;
+  const laneGap=compact?2.3:6.4,stroke=compact?2:4.5;
   for(const d of lineData){
    let longest=null;const drawn=new Set(),positions=new Map();
    const addPos=(p,a)=>{const k=key(p);if(!stops.get(k)?.lines.has(d.i))return;const arr=positions.get(k)||[];arr.push(a);positions.set(k,arr)};
@@ -131,8 +131,8 @@
    for(const [k,ps] of positions){const a=ps.reduce((s,p)=>[s[0]+p[0],s[1]+p[1]],[0,0]).map(n=>n/ps.length);stops.get(k).positions.push(a)}
   }
   const casings=[],colors=[],arrows=[];
-  for(const d of lineData){const color=safeColor(d.l.color);for(const r of d.runs){const w=r.both?stroke:3.2;casings.push(polyline(r.p,'fill="none" stroke="#fff" stroke-width="'+(w+2)+'"'));colors.push(polyline(r.p,'fill="none" stroke="'+color+'" stroke-width="'+w+'"'));
-   if(!r.both){const samples=samplePath(r.p),n=samples.length<14?0:Math.min(35,Math.max(1,Math.floor(samples.length/140)));for(let i=0;i<n;i++){const {p,angle}=samples.at(samples.length*(i+.5)/n);arrows.push('<path d="M-5 -3 L3 0 L-5 3" fill="none" stroke="'+color+'" stroke-width="2.1" transform="translate('+format(p)+') rotate('+num(angle)+')"/>')}}
+  for(const d of lineData){const color=safeColor(d.l.color);for(const r of d.runs){const w=r.both?stroke:compact?1.5:3.2;casings.push(polyline(r.p,'fill="none" stroke="#fff" stroke-width="'+(w+2)+'"'));colors.push(polyline(r.p,'fill="none" stroke="'+color+'" stroke-width="'+w+'"'));
+   if(!r.both&&!compact){const samples=samplePath(r.p),n=samples.length<14?0:Math.min(35,Math.max(1,Math.floor(samples.length/140)));for(let i=0;i<n;i++){const {p,angle}=samples.at(samples.length*(i+.5)/n);arrows.push('<path d="M-5 -3 L3 0 L-5 3" fill="none" stroke="'+color+'" stroke-width="2.1" transform="translate('+format(p)+') rotate('+num(angle)+')"/>')}}
   }}
   return layer('line-casings','Obrysy linii',casings.join(''),'stroke-linecap="round" stroke-linejoin="round"')+layer('routes','Linie autobusowe',colors.join(''),'stroke-linecap="round" stroke-linejoin="round"')+layer('direction-arrows','Kierunki jazdy',arrows.join(''));
  }
@@ -240,12 +240,12 @@
   for(const [i,g] of unplaced.entries()){g.code='P'+(i+1);const size=14,w=textWidth(g.code,size,true,measure)+10,h=22,box=find(g.anchor,w,h,760,12);if(box){occupied.add(grow(box,4));const q=nearest(box,g.anchor);leaders.push('<path d="M'+format(g.anchor)+' L'+format(q)+'" fill="none" stroke="#879093" stroke-width="1.2"/>');labels.push('<rect x="'+num(box[0])+'" y="'+num(box[1])+'" width="'+num(w)+'" height="'+num(h)+'" rx="3" fill="#fff" stroke="#66747a"/>'+text(box[0]+5,box[1]+16,g.code,size,'font-weight="700"'));placements.push({name:g.code,box,kind:'callout'});g.called=true}}
   return {leaders:layer('stop-label-leaders','Odnośniki do przystanków',leaders.join('')),svg:layer('stop-labels','Nazwy przystanków',labels.join('')),unplaced,placements};
  }
- function placeBadges(lineData,occupied,mapBox,measure){
+ function placeBadges(lineData,occupied,mapBox,measure,once=false){
   const out=[],leaders=[],placements=[],offsets=[[0,0],[0,-22],[0,22],[22,0],[-22,0],[25,-22],[-25,22],[0,-43],[0,43],[45,0],[-45,0]];
   const put=(d,target)=>{const {p}=d.longest.at(target),label=String(d.l.name),w=Math.max(25,textWidth(label,15,true,measure)+14),h=23,color=safeColor(d.l.color);
    for(const [dx,dy] of offsets){const x=p[0]+dx,y=p[1]+dy,b=[x-w/2,y-h/2,x+w/2,y+h/2];if(!inside(grow(b,3),mapBox)||occupied.hits(grow(b,3)))continue;occupied.add(grow(b,3));if(dx||dy)leaders.push('<path d="M'+format(p)+' L'+format(nearest(b,p))+'" stroke="'+color+'" stroke-width="1.2" fill="none"/>');out.push('<rect x="'+num(b[0])+'" y="'+num(b[1])+'" width="'+num(w)+'" height="'+h+'" rx="4" fill="#fff" stroke="'+color+'" stroke-width="2"/>'+text(x,y+5,label,15,'text-anchor="middle" fill="'+color+'" font-weight="700"'));placements.push({kind:'line',name:label,box:b});return true}return false};
   for(const d of lineData){if(!d.longest)continue;for(const f of [.5,.25,.75,.1,.9,.36,.64,.04,.96])if(put(d,d.longest.length*f))break}
-  for(const d of lineData){if(!d.longest)continue;const n=Math.min(50,Math.max(1,Math.floor(d.longest.length/370)));for(let i=0;i<n;i++)put(d,d.longest.length*(i+.5)/n)}
+  if(!once)for(const d of lineData){if(!d.longest)continue;const n=Math.min(50,Math.max(1,Math.floor(d.longest.length/370)));for(let i=0;i<n;i++)put(d,d.longest.length*(i+.5)/n)}
   return {svg:layer('line-badges','Numery linii',leaders.join('')+out.join('')),placements};
  }
  function placeTowns(places,occupied,mapBox,measure){
@@ -326,18 +326,21 @@
  }
  // A4 map panels use the same cartographic symbols and label collision
  // engine as the large editable network SVG, but at a print-readable scale.
- function bookMap({bounds,lines=[],features=[],topography=[],segments=null,tiles=[],measureText,overview=false,flowMax=null}){
-  const [south,west,north,east]=bounds,W=920,H=1120,lonKm=111.195*Math.cos((south+north)/2*Math.PI/180),latKm=111.195;
+ function bookMap({bounds,lines=[],features=[],topography=[],segments=null,tiles=[],measureText,overview=false,flowMax=null,social=false}){
+  const [south,west,north,east]=bounds,W=social?960:920,H=social?960:1120,lonKm=111.195*Math.cos((south+north)/2*Math.PI/180),latKm=111.195;
   const spanX=Math.max(.02,(east-west)*lonKm),spanY=Math.max(.02,(north-south)*latKm),pxKm=Math.min((W-20)/spanX,(H-36)/spanY);
   const x=(W-spanX*pxKm)/2,y=(H-36-spanY*pxKm)/2,box=[x,y,x+spanX*pxKm,y+spanY*pxKm];
   const project=p=>[x+(p[1]-west)*lonKm*pxKm,y+(north-p[0])*latKm*pxKm];
   const topo=background(features,topography,project,box,pxKm),occupied=grid(72),routeGrid=grid(80);
-  const {stops,lineData}=collectStops(lines),routes=buildRoutes(lineData,stops,project,routeGrid);
+  const {stops,lineData}=collectStops(lines),routes=segments?'':buildRoutes(lineData,stops,project,routeGrid,social);
   let body=topo.svg,missing=[],terminalMissing=[];
   // Width uses a fixed regional maximum, not a local rescale.
   if(segments){
    const mx=Math.max(1,Number(flowMax)||segments.reduce((n,r)=>Math.max(n,Number(r.n)||0),0)),width=n=>.7+Math.min(11,10*Math.sqrt(n/mx));
-   body+=layer('road-flow','Potencjalne podróże KZ',segments.filter(r=>r.n>0).sort((a,b)=>a.n-b.n).map(r=>polyline([project(r.a),project(r.b)],'fill="none" stroke="#ad354b" stroke-opacity=".68" stroke-width="'+num(width(r.n))+'"')).join(''),'stroke-linecap="round"');
+   body+=layer('road-flow',social?'Przypisane potoki pasażerskie':'Potencjalne podróże KZ',segments.filter(r=>r.n>0).sort((a,b)=>a.n-b.n).map(r=>polyline([project(r.a),project(r.b)],'fill="none" stroke="#ad354b" stroke-opacity=".68" stroke-width="'+num(width(r.n))+'"')).join(''),'stroke-linecap="round"');
+  }else if(social){
+   body+=routes+placeTowns(topo.places,occupied,box,measureText).svg;
+   body+=placeBadges(lineData,occupied,box,measureText,true).svg;
   }else if(overview){
    // The atlas locator deliberately omits individual stops.
    body+=routes;
@@ -347,7 +350,7 @@
    missing=labels.unplaced.map(g=>({code:g.called?g.code:'',name:g.name}));
    terminalMissing=ends.unplaced.map(e=>({name:e.g.name,lines:e.lines.map(l=>l.name).join(', ')}));
   }
-  body+=placeTowns(topo.places,occupied,box,measureText).svg;
+  if(!social||segments)body+=placeTowns(topo.places,occupied,box,measureText).svg;
   if(tiles.length)for(const t of tiles){const a=project([t.bounds[2],t.bounds[1]]),b=project([t.bounds[0],t.bounds[3]]);body+='<rect x="'+num(a[0])+'" y="'+num(a[1])+'" width="'+num(b[0]-a[0])+'" height="'+num(b[1]-a[1])+'" fill="none" stroke="#334155" stroke-width="1.8" stroke-dasharray="6 4"/>'+text(a[0]+7,a[1]+24,t.id,19,'font-weight="700" fill="#172554" stroke="#fff" stroke-width="4" paint-order="stroke"')}
   const scaleKm=[.1,.2,.5,1,2,5,10,20].filter(n=>n*pxKm<=230).at(-1)||.1;
   const legend='<path d="M12 '+(H-20)+'h'+num(scaleKm*pxKm)+'" stroke="#34434a" stroke-width="3"/>'+text(12,H-5,'0',12)+text(12+scaleKm*pxKm,H-5,scaleKm+' km',12,'text-anchor="end"')+text(W-10,H-10,'↑ N',18,'text-anchor="end" font-weight="700"');
