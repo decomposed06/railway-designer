@@ -6,7 +6,7 @@
 })(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
  const MAX_GROUPS=50000,MAX_REFERENCES=500000,MAX_PAIRS=20000,TRANSFER_OD_LIMIT=2000;
- function build(candidates,od,{limit,preferredKm,costWeight=1,transferWeight=.75}){
+ function build(candidates,od,{limit,preferredKm,costWeight=1,transferWeight=.75,fixedKm=0}){
   if(!candidates.length)throw Error('Brak linii kandydujących do MILP');
   const byCell=new Map();
   candidates.forEach((l,i)=>{for(const cell of l.cells){if(!byCell.has(cell))byCell.set(cell,[]);byCell.get(cell).push(i)}});
@@ -60,7 +60,7 @@
    refs+=direct.length+ids.length;modeledDemand+=f.n;
   }
   const rate=Math.max(1,total*.001)*Math.max(.000001,costWeight)/Math.max(1,preferredKm);
-  const input={mode:'network-selection',costs:candidates.map(l=>Math.max(.000001,l.km*rate)),pairs,coverage,
+  const input={mode:'network-selection',costs:candidates.map(l=>Math.max(.000001,(l.km+Math.max(0,fixedKm))*rate)),pairs,coverage,
    maxLines:Math.min(candidates.length,Math.max(1,Math.floor(limit))),transferWeight};
   return {input,total,modeledDemand,omittedDemand,uncoveredDemand,transferSearch};
  }
