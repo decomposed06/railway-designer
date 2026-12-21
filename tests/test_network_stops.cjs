@@ -65,3 +65,23 @@ test('unification is idempotent and a disconnected stop does not get added merel
  const r=m.unify(e),second=m.unify(e.map((v,i)=>({...v,stops:r.stops[i]})));
  assert.deepEqual(second.stops,r.stops);assert.equal(uses(r,e,1,q),false);
 });
+
+test('automatic recalculation of a loaded network normalizes saved directions without rerouting or a separate button',async()=>{
+ const source=require('node:fs').readFileSync(require.resolve('../www/simulation/demand.js'),'utf8');
+ const code=source.slice(source.indexOf('function savedForwardStopsMatch('),source.indexOf('function currentDirections('));
+ const features=[],catalog={catalogue:new Map(),matched:0,imported:0},calls=[];
+ const a=[50,16],b=[50,16.01],c=[50,16.02],path=[a,b,c];
+ const routes=[{name:'existing',path,stops:[0,2],directionVariants:[{path,stops:[a,c],stopPositions:[a,c]},{path:[c,b,a],stops:[c,a],stopPositions:[c,a]}]}];
+ const plan=new Function('cachedNetworkFeatures','directionGraph','busGraph','synchronizeStops','currentDirections','stopLayoutSignature','lineStops','stopKey','netStage','stopCatalogue','generationProtectedStops','sharedProtectedStops','normalizeDirectionalStopLayout','nameNetworkStops',code+'\nreturn planDirectionalGeometry;')(
+  async()=>features,{features,route(){throw Error('Nie wolno ponownie trasować istniejącej linii')}},null,()=>{},l=>l.directionVariants,l=>'shared-v1:'+l.stops.join(','),l=>l.stops,m.stopKey,async()=>{},()=>catalog,null,()=>new Set(),(r,c,k)=>{calls.push({r,c,k});return {before:2,after:3,existing:1,added:1,removed:0,stops:[[0,1,2]]}},async()=>{}
+ );
+ const report={};
+ assert.equal(await plan(routes,{shared:true,forceShared:true,sharedReport:report}),0);
+ assert.equal(calls.length,1);assert.equal(calls[0].r,routes);assert.equal(report.after,3);
+ assert.equal(await plan(routes,{reference:true}),0);assert.equal(calls.length,1);
+ routes[0].sharedStopPlan='shared-v1:0,2';
+ assert.equal(await plan(routes,{shared:true,forceShared:true}),0);assert.equal(calls.length,2);
+ assert.doesNotMatch(source,/unifyStopsButton|Ujednolić przystanki \(istniejące OSM\)/);
+ assert.match(source,/async function balanceNetwork\(routes,\{review=true,shared=true,forceShared=false\}/);
+ assert.match(source,/await balanceNetwork\(next,\{forceShared:true\}\);if\(!await persistNetwork\(next\)\)/);
+});

@@ -174,11 +174,14 @@ respective assignment/selection stages; persisted directional stop layouts
 are reused during normal frequency recalculation until the geometry or
 stop selection changes.
 
-The existing-project command **Ujednolić przystanki (istniejące OSM)**
-previews the result on the current routed network without regenerating the
-lines. It checks pedestrian reach when population data are available,
-offers JSON export, and requires explicit confirmation. It leaves routes'
-offered intervals intact but invalidates their passenger results; recalculate
-frequencies/potoki afterwards. Existing manual directions and incomplete
-routes are reported as skipped. Imported OSM data determine which real
-stops are available; unmapped gaps still require synthetic stops.
+There is no separate stop-unification command. Generation normalizes the
+working and selected networks automatically, and normal frequency
+recalculation also normalizes the entire loaded network before assigning
+passengers (including old imports and changes to other lines). Saved complete
+directions whose stop selection still matches are reused, rather than routed
+again merely to unify stops. Important access anchors, explicit manual
+directions and exclusions are retained. The ordinary frequency calculation
+and save/rejection flow remain unchanged; changed stop layouts and passenger
+results are saved together, with the original project available for undo.
+Imported OSM data determine which real stops are available; unmapped gaps
+still require synthetic stops.
