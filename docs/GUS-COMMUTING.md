@@ -7,7 +7,7 @@ Na serwerze:
 ```sh
 python3 scripts/import-gus-commuting.py
 ```
-API jest limitowane. Opcjonalny BDL_API_KEY jako zmienna środowiskowa zwiększa limity. Strony danych są buforowane w cache/gus-commuting, dzięki czemu ponowne uruchomienie kontynuuje pobieranie; aby odświeżyć dane, użyj nowego --cache. Można ograniczyć API nadrzędnym ID BDL (12 cyfr) przez --parent-id. Alternatywny --bdl-csv przyjmuje CSV z kolumnami teryt,name,population,residentsWorking,workplaceWorkers.
+API jest limitowane. Opcjonalny BDL_API_KEY jako zmienna środowiskowa zwiększa limity. Strony danych są buforowane w cache/gus-commuting, dzięki czemu ponowne uruchomienie kontynuuje pobieranie; aby odświeżyć dane, użyj nowego --cache. Domyślnie pobierane jest tylko województwo dolnośląskie (ID BDL 030200000000). Zakres można zmienić przez --parent-id (12 cyfr). Import wypisuje postęp, adres nieudanego zapytania i treść błędu API; ponawia przejściowe błędy maksymalnie trzy razy. Jeżeli serwer wskazuje dłuższy limit lub nadal zwraca błąd, uruchom import ponownie później. Przy uporczywych błędach można spróbować --page-size 50 (osobny cache). Alternatywny --bdl-csv przyjmuje CSV z kolumnami teryt,name,population,residentsWorking,workplaceWorkers.
 Plik NSP najlepiej pobrać z GUS ręcznie. Do XLSX potrzebne openpyxl.
 ```sh
 python3 scripts/import-gus-commuting.py --inspect /tmp/macierz.xlsx
