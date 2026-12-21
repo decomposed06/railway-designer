@@ -1,0 +1,15 @@
+const assert=require('node:assert/strict'),m=require('../www/simulation/gus-commuting.js');
+const a='0265011',b='0221012',c='0219011',d='0201011';
+const data={version:1,year:2025,matrixYear:2021,units:{[a]:{population:100,residentsWorking:50,workplaceWorkers:40},[b]:{population:200,residentsWorking:60,workplaceWorkers:200}},flows:[[a,b,22],[b,a,15],[a,d,5],[d,b,12]]};
+const locate=p=>({municipality:p[0]});
+const origins=[{p:[a],n:80},{p:[b],n:100},{p:[c],n:20}],jobs=[{p:[a],n:50},{p:[a],n:30},{p:[b],n:180},{p:[c],n:10}];
+const result=m.margins({origins,jobs,locate,rate:.45,data});
+assert.deepEqual(result.rows,[40,30,9]);assert.deepEqual(result.cols,[25,15,180,10]);
+assert.equal(result.summary.populationCovered,180);assert.equal(result.summary.externalIn,12);assert.equal(result.summary.externalOut,5);
+const kernel=origins.map(()=>Float64Array.from([1,1,1,1])),rows=result.rows,cols=result.cols.map(n=>n*79/230);
+m.calibrateKernel(kernel,rows,cols,result);
+assert(kernel.every(r=>r.every(n=>n>0&&Number.isFinite(n))));assert(result.summary.odTargets.length);
+const total=result.summary.odTargets.reduce((s,r)=>s+r.target,0);assert(Math.abs(total-79)<1e-6);
+assert.deepEqual(m.margins({origins,jobs,locate,rate:.45,data:null}).cols,[50,30,180,10]);
+assert.throws(()=>m.margins({origins,jobs,locate,rate:.45,data:{version:1}}),/Nieprawidłowe/);
+console.log('GUS: margins by actual coverage, job caps, matrix calibration, external diagnostics, fallback OK');
