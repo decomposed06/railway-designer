@@ -250,3 +250,33 @@ and save/rejection flow remain unchanged; changed stop layouts and passenger
 results are saved together, with the original project available for undo.
 Imported OSM data determine which real stops are available; unmapped gaps
 still require synthetic stops.
+
+### Compact corridors (one or two through services)
+
+The integrated generator ranks corridors by load but looks for dense common
+sections at multiple overlap thresholds, so a group of three routes on an
+approach cannot hide a much larger shared corridor. A maximum of two
+through routes per detected physical corridor is attempted as a hard MILP
+constraint (no network-wide line-count target). The second service is
+discouraged when a single vehicle/takt combination can meet the measured
+peak. Only dedicated, substantially coincident trunk alternatives receive
+the shared hourly demand in their cost estimate; crossing or extending to
+a corridor no longer forces a fast takt. Feeder cuts use their actual
+section loads when available. The final assignment determines the actual
+fleet/takt; shortage remains visible as a diagnostic.
+
+If the strict model has no incumbent within its budget, a bounded relaxed
+solve preserves protected access and minimum covered demand; the result
+explicitly indicates any exceedance. Recovery of missed destinations is
+followed by another overlap check. Redundant portions can be removed only
+at common stops, retaining every stop and a reversible feeder without
+increasing the number of lines. Conflicts that cannot be repaired this
+way remain visible as warnings, rather than deleting access or silently
+restoring the old network.
+
+Large rail, school, shopping and employment generators supplement high OD
+hubs; the model protects reachable major destinations and residential
+coverage. The service objective includes a fixed cost for each line and a
+cost for *unique* physical stops (lower for existing OSM stops), along
+with fleet and vehicle-km estimates. Existing stop-spacing rules remain
+in force. The exact values are planning weights, not a financial model.

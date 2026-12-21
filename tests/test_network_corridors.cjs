@@ -32,7 +32,7 @@ test('shared trunk alternatives preserve tails, common stops and actual road geo
  assert.ok(a.filter(l=>l.corridorRole==='feeder').every(l=>l.stops.length===2));
  assert.equal(c.alternatives(lines,corridors,{pointKey:k,dist,canReverse:()=>false}).length,0);
 });
-test('aggregate capacity prices the trunk with frequent regular service, without hard line count',()=>{
+test('only a dedicated trunk is priced for combined demand; at most two through routes',()=>{
  const trunk=[[0,0],[0,1],[0,2],[0,3]];
  const lines=Array.from({length:5},(_,i)=>route([[i+1,0],...trunk,[i+1,3]],20));
  const observed=new Map(trunk.slice(1).map((p,i)=>{const a=new Float64Array(48);a[14]=162;return [c.edge(trunk[i],p,k),a]}));
@@ -41,9 +41,9 @@ test('aggregate capacity prices the trunk with frequent regular service, without
  const input=[...lines.map(l=>({...l,service:compact.estimateService(l.km,l.hourly,.75)})),...alts];
  const priced=c.price(input,corridors,{pointKey:k,dist,estimate:compact.estimateService,profile:compact.profile,occupancy:.75});
  const t=priced.routes.find(l=>l.corridorRole==='trunk'&&l.km===3);
- assert.equal(t.corridorHeadway,20);assert.ok(t.service.intervals[7]<=20);
- assert.ok(t.service.intervals.every(v=>v<=20));
- const q=priced.constraints[0];assert.equal(q.peak,162);assert.ok(q.capacity.some(([i,v])=>priced.routes[i]===t&&v>=162));assert.equal(q.desired,1);
+ assert.equal(t.corridorHeadway,undefined);assert.ok(t.service.intervals[7]<=30);
+ assert.ok(priced.routes.slice(0,5).every(l=>l.corridorRole!=='trunk'&&l.corridorHeadway===undefined));
+ const q=priced.constraints[0];assert.equal(q.peak,162);assert.ok(q.capacity.some(([i,v])=>priced.routes[i]===t&&v>=162));assert.equal(q.desired,1);assert.equal(q.maxThrough,2);
 });
 test('corridor MILP independently verifies shortage and duplicate penalty, not a hard limit',()=>{
  const a=[{km:4,cells:new Set(['a','b']),stops:new Set(['s']),serviceCost:5},{km:4,cells:new Set(['a','b']),stops:new Set(['s']),serviceCost:5}];
@@ -55,7 +55,7 @@ test('corridor MILP independently verifies shortage and duplicate penalty, not a
 });
 test('application builds busy corridor seeds before other hub pairs and uses final measured corridor MILP',()=>{
  const s=require('node:fs').readFileSync(require.resolve('../www/simulation/demand.js'),'utf8');
- assert.ok(s.indexOf('networkCorridorModel.seedPrimary')<s.indexOf('const major=top.slice'));
+ assert.ok(s.indexOf('networkCorridorModel.seedPrimary')<s.indexOf('const major=compact?'));
  assert.match(s,/networkCorridorModel\.discover\(original,\[workingDemand,referenceDemand\]/);
  assert.match(s,/corridors:priced\.constraints/);
  assert.match(s,/generationFallback:true/);
@@ -70,4 +70,50 @@ test('measured peak takes precedence over redundant distance and line count',()=
  const groups=c.discover(lines,[obs],{pointKey:k,dist,minKm:1});
  assert.deepEqual(groups.map(v=>v.peak),[200,60]);
  assert.equal(groups[0].members.length,3);
+});
+
+test('dense common core is not hidden by three lines sharing an approach',()=>{
+ const trunk=[[0,0],[0,1],[0,2],[0,3]],approach=[[-3,0],[-2,0],[-1,0]];
+ const lines=Array.from({length:12},(_,i)=>route([...(i<3?approach:[[i+1,0]]),...trunk,[i+1,3]]));
+ const groups=c.discover(lines,[],{pointKey:k,dist,minKm:1});
+ assert.ok(groups.some(g=>g.members.length===12&&g.km>=3));
+});
+test('post-repair trimming preserves tails and physical stops, removes duplicates',()=>{
+ const trunk=[[0,0],[0,1],[0,2],[0,3]];
+ const lines=Array.from({length:5},(_,i)=>({...route([[i+1,0],...trunk]),name:String(i+1)}));
+ const corridors=c.discover(lines,[],{pointKey:k,dist,minKm:1});
+ const r=c.consolidate(lines,corridors,{pointKey:k,dist});
+ assert.equal(r.report.changed,3);assert.equal(r.report.excess.length,0);assert.ok(r.routes.length<=lines.length);
+ const old=new Set(lines.flatMap(l=>l.path.map(k))),now=new Set(r.routes.flatMap(l=>l.path.map(k)));
+ assert.deepEqual(now,old);
+ assert.equal(new Set(r.routes.map(l=>l.name)).size,r.routes.length);
+ assert.ok(r.routes.filter(l=>l.corridorRole==='feeder').every(l=>l.path.length===2));
+ const both=lines.map((l,i)=>({...route([...l.path,[i+1,3]]),name:l.name}));
+ const twoTails=c.consolidate(both,c.discover(both,[],{pointKey:k,dist,minKm:1}),{pointKey:k,dist});
+ assert.ok(twoTails.routes.length<=both.length);assert.equal(twoTails.report.changed,0);
+ const illegal=c.consolidate(lines,corridors,{pointKey:k,dist,canReverse:()=>false});
+ assert.equal(illegal.report.changed,0);assert.ok(illegal.report.excess.length);
+});
+test('tail profile uses local loads rather than the peak in town',()=>{
+ const path=[[0,0],[0,1],[0,2],[0,3]];
+ const l={...route(path),directionVariants:[{path}],directionResults:[{loads:Array.from({length:48},(_,h)=>h===14?[190,-185,-3,-2]:[0,0,0,0])}]};
+ assert.equal(c.sectionProfile(l,0,3,k)[7],190);
+ assert.equal(c.sectionProfile(l,2,3,k)[7],2);
+});
+test('client rejects undocumented violation of hard corridor ceiling',()=>{
+ const a=Array.from({length:3},()=>({km:4,cells:new Set(['a','b']),stops:new Set(['s']),serviceCost:5}));
+ const m=selection.build(a,[{ak:'a',bk:'b',n:100}],{limit:3,preferredKm:4,compact:true,corridors:[{capacity:[[0,100],[1,100],[2,100]],through:[0,1,2],peak:300,desired:2,maxThrough:2,km:4}]});
+ const q=m.input.corridors[0],cost=m.input.costs.reduce((n,v)=>n+v,0)+q.duplicateCost;
+ const r={ok:true,selected:[0,1,2],direct:100,transfer:0,cost,score:100-cost};
+ assert.throws(()=>selection.verify(m,r),/limit dwóch/);
+ assert.equal(selection.verify(m,{...r,corridorLimitRelaxed:true}).corridors[0].excess,1);
+});
+
+test('stop cost is charged once even if two lines use a common stop',()=>{
+ const a=[{km:4,cells:new Set(['a','b']),stops:new Set(['s','x']),serviceCost:5},{km:4,cells:new Set(['b','c']),stops:new Set(['s','y']),serviceCost:5}];
+ const m=selection.build(a,[{ak:'a',bk:'b',n:100},{ak:'b',bk:'c',n:100}],{limit:2,preferredKm:4,compact:true,stopCost:k=>k==='s'?1:2});
+ const stop=m.input.stopCosts.reduce((n,g)=>n+g[0],0);
+ assert.equal(m.input.stopCosts.length,3);
+ const cost=m.input.costs.reduce((n,v)=>n+v,0)+stop;
+ assert.equal(selection.verify(m,{ok:true,selected:[0,1],direct:200,transfer:0,cost,score:200-cost}).stopCost,stop);
 });

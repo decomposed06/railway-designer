@@ -6,7 +6,7 @@
 })(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
  const MAX_GROUPS=50000,MAX_REFERENCES=500000,MAX_PAIRS=20000,TRANSFER_OD_LIMIT=2000;
- function build(candidates,od,{limit,preferredKm,costWeight=1,transferWeight=.75,fixedKm=0,compact=false,required=[],baselineIds=null,loss=0,corridors=[]}){
+ function build(candidates,od,{limit,preferredKm,costWeight=1,transferWeight=.75,fixedKm=0,compact=false,required=[],baselineIds=null,loss=0,corridors=[],stopCost=null}){
   if(!candidates.length)throw Error('Brak linii kandydujących do MILP');
   const byCell=new Map();
   candidates.forEach((l,i)=>{for(const cell of l.cells){if(!byCell.has(cell))byCell.set(cell,[]);byCell.get(cell).push(i)}});
@@ -68,7 +68,17 @@
   if(requiredGroups.length>5000||requiredGroups.reduce((n,g)=>n+g.length,0)>500000)throw Error('Zbyt duży model ochrony dostępności');
   const input={mode:'network-selection',costs:candidates.map(l=>Math.max(.000001,cost(l)*rate)),pairs,coverage,required:requiredGroups,
    maxLines:Math.min(candidates.length,Math.max(1,Math.floor(limit))),transferWeight};
-  if(corridors.length)input.corridors=corridors.map(c=>({capacity:c.capacity,through:c.through,demand:c.peak,target:c.desired,shortageCost:Math.max(3,rate*2),duplicateCost:Math.max(.001,c.km*6*rate)}));
+  // Single activation per physical stop, not one charge per route.
+  // Existing OSM stops can be cheaper than creating a new stop.
+  if(stopCost){
+   const stops=new Map(),groups=new Map();
+   candidates.forEach((l,i)=>{for(const k of l.stops){if(!stops.has(k))stops.set(k,[]);stops.get(k).push(i)}});
+   for(const [k,ids] of stops){const cost=Number(stopCost(k))*rate;if(!(cost>0&&Number.isFinite(cost)))continue;
+    const key=ids.join(','),v=groups.get(key)||[0,ids];v[0]+=cost;groups.set(key,v)}
+   input.stopCosts=[...groups.values()];
+   if(input.stopCosts.length>25000||input.stopCosts.reduce((n,g)=>n+g[1].length,0)>500000)throw Error('Zbyt duży model kosztów przystanków');
+  }
+  if(corridors.length)input.corridors=corridors.map(c=>({capacity:c.capacity,through:c.through,demand:c.peak,target:c.desired,...(c.maxThrough?{maxThrough:c.maxThrough}:{}),shortageCost:Math.max(3,rate*2),duplicateCost:Math.max(.001,c.km*6*rate)}));
   if(baselineIds){
    const b=new Set(baselineIds),active=pairs.map(([i,j])=>b.has(i)&&b.has(j));
    const baseline=coverage.reduce((n,[w,d,t])=>n+(d.some(i=>b.has(i))||t.some(i=>active[i])?w:0),0);
@@ -87,8 +97,9 @@
   let direct=0,transfer=0;
   for(const [w,d,t] of model.input.coverage){if(d.some(i=>selected.has(i)))direct+=w;else if(t.some(i=>active[i]))transfer+=w}
   if(direct+transfer+Math.max(.001,(model.input.minServed||0)*1e-8)<(model.input.minServed||0))throw Error('MILP naruszył minimalny potencjał obsługi');
-  const corridorResults=(model.input.corridors||[]).map(c=>{const capacity=c.capacity.reduce((n,[i,v])=>n+(selected.has(i)?v:0),0),lines=c.through.filter(i=>selected.has(i)).length,shortage=Math.max(0,c.demand-capacity),duplicates=Math.max(0,lines-c.target);return {capacity,lines,shortage,duplicates,cost:shortage*c.shortageCost+duplicates*c.duplicateCost}});
-  const cost=ids.reduce((v,i)=>v+model.input.costs[i],0)+corridorResults.reduce((n,c)=>n+c.cost,0),score=direct+model.input.transferWeight*transfer-cost;
+  const corridorResults=(model.input.corridors||[]).map(c=>{const capacity=c.capacity.reduce((n,[i,v])=>n+(selected.has(i)?v:0),0),lines=c.through.filter(i=>selected.has(i)).length,shortage=Math.max(0,c.demand-capacity),duplicates=Math.max(0,lines-c.target);const excess=c.maxThrough?Math.max(0,lines-c.maxThrough):0;if(excess&&!result.corridorLimitRelaxed)throw Error('MILP przekroczył limit dwóch linii na korytarzu');return {capacity,lines,shortage,duplicates,excess,cost:shortage*c.shortageCost+duplicates*c.duplicateCost}});
+  const stopCost=(model.input.stopCosts||[]).reduce((n,[v,ls])=>n+(ls.some(i=>selected.has(i))?v:0),0);
+  const cost=ids.reduce((v,i)=>v+model.input.costs[i],0)+corridorResults.reduce((n,c)=>n+c.cost,0)+stopCost,score=direct+model.input.transferWeight*transfer-cost;
   for(const [k,v] of Object.entries({direct,transfer,cost,score})){
    if(!Number.isFinite(result[k])||Math.abs(result[k]-v)>Math.max(.0001,Math.abs(v)*1e-8))
     throw Error('Niezgodny bilans MILP sieci: '+k);
@@ -96,7 +107,7 @@
   return {selected:ids.slice(),direct,transfer,cost,score,optimal:result.optimal===true,
    gap:Number.isFinite(result.gap)?result.gap:null,total:model.total,modeledDemand:model.modeledDemand,
    omittedDemand:model.omittedDemand,uncoveredDemand:model.uncoveredDemand,transferSearch:model.transferSearch,
-   candidates:n,groups:model.input.coverage.length,pairs:model.input.pairs.length,corridors:corridorResults};
+   candidates:n,groups:model.input.coverage.length,pairs:model.input.pairs.length,stopCost,corridorLimitRelaxed:!!result.corridorLimitRelaxed,corridors:corridorResults};
  }
  return {build,verify};
 });

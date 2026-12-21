@@ -109,6 +109,30 @@ class NetworkSelectionTests(unittest.TestCase):
         self.assertEqual(r["selected"], [trunk] + feeders)
         self.assertEqual(r["direct"] + r["transfer"], 1300)
 
+    def test_new_generator_enforces_two_through_services(self):
+        data = {"costs": [1, 1, 1], "pairs": [], "coverage": [[100, [i], []] for i in range(3)],
+                "maxLines": 3, "corridors": [{"capacity": [[i, 100] for i in range(3)],
+                "through": [0, 1, 2], "target": 2, "maxThrough": 2, "demand": 300,
+                "shortageCost": 10, "duplicateCost": 5}]}
+        r = select_network(data)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(r["selected"]), 2)
+        self.assertFalse(r["corridorLimitRelaxed"])
+        # If all three are indispensable to protected places, report rather
+        # than silently breaching the limit or losing the calculated network.
+        data["required"] = [[0], [1], [2]]
+        r = select_network(data)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(r["selected"]), 3)
+        self.assertTrue(r["corridorLimitRelaxed"])
+
+    def test_shared_stop_charged_once(self):
+        data = {"costs": [1, 1], "pairs": [], "coverage": [[100, [0], []], [100, [1], []]],
+                "maxLines": 2, "stopCosts": [[3, [0, 1]], [2, [0]], [2, [1]]]}
+        r = select_network(data)
+        self.assertEqual(r["selected"], [0, 1])
+        self.assertEqual(r["cost"], 9)
+
     def test_validation(self):
         with self.assertRaises(ValueError):
             self.solve([1], [[10, [1], []]])

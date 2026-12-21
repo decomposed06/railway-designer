@@ -13,7 +13,7 @@ MAX_GROUPS = 50000
 MAX_REFERENCES = 500000
 
 
-def select_network(data, time_limit=35.):
+def select_network(data, time_limit=35., _relax_corridors=False):
     import numpy as np
     from scipy.optimize import Bounds, LinearConstraint, milp
     from scipy.sparse import coo_matrix
@@ -82,12 +82,15 @@ def select_network(data, time_limit=35.):
         row(((n+j, 1.), (a, -1.)), 0.)
         row(((n+j, 1.), (b, -1.)), 0.)
 
-    # Soft corridor capacity and overlap costs: no fixed line-count target.
-    # A shortage or additional through service is possible, but priced.
+    # Capacity/overlap are priced; the default NEW generator additionally
+    # enforces at most two through routes per physical corridor. A separate
+    # degraded solve may preserve protected access if no feasible strict
+    # incumbent exists; it is explicitly marked and verified by the client.
     corridor_rows = data.get("corridors", [])
-    if not isinstance(corridor_rows, list) or len(corridor_rows) > 40:
+    if not isinstance(corridor_rows, list) or len(corridor_rows) > 120:
         raise ValueError("Nieprawidłowe korytarze")
     corridor_specs = []
+    strict_caps = []
     for c in corridor_rows:
         demand = number(c["demand"], 0., 1e5)
         target = c.get("target")
@@ -97,6 +100,13 @@ def select_network(data, time_limit=35.):
         duplicate_cost = number(c["duplicateCost"], 0., 1e9)
         capacity = [(idx(i, n), number(v, 0., 1e5)) for i, v in c["capacity"]]
         through = sorted({idx(i, n) for i in c["through"]})
+        max_through = c.get("maxThrough")
+        if max_through is not None:
+            if type(max_through) is not int or not 1 <= max_through <= 2 or target > max_through:
+                raise ValueError("Nieprawidłowy limit linii korytarza")
+            strict_caps.append((max_through, through))
+            if not _relax_corridors:
+                row(((i, 1.) for i in through), max_through)
         if len(capacity) != len({i for i, _ in capacity}) or len(capacity) > n:
             raise ValueError("Powtórzona pojemność korytarza")
         # Bounds are [0,1] in this model; scale continuous slack variables
@@ -106,6 +116,26 @@ def select_network(data, time_limit=35.):
         du = len(objective); objective.append(n * duplicate_cost)
         row([(i, 1.) for i in through] + [(du, -n)], target)
         corridor_specs.append((demand, target, shortage_cost, duplicate_cost, capacity, through))
+
+    stop_groups = data.get("stopCosts", [])
+    if not isinstance(stop_groups, list) or len(stop_groups) > 25000:
+        raise ValueError("Zbyt duży model kosztów przystanków")
+    stop_specs = []
+    stop_refs = 0
+    for cost, ids in stop_groups:
+        cost = number(cost, 0., 1e9)
+        ids = sorted({idx(i, n) for i in ids})
+        if not ids:
+            raise ValueError("Pusta grupa przystanków")
+        stop_refs += len(ids)
+        if stop_refs > MAX_REFERENCES:
+            raise ValueError("Zbyt duży model kosztów przystanków")
+        stop_specs.append((cost, ids))
+        j = len(objective); objective.append(cost)
+        # One activation for the union of routes serving this stop. A
+        # shared physical stop is charged once regardless of line count.
+        for i in ids:
+            row(((i, 1.), (j, -1.)), 0.)
 
     parsed = []
     served_vars = []
@@ -139,17 +169,25 @@ def select_network(data, time_limit=35.):
 
     matrix = coo_matrix((np.asarray(vv), (np.asarray(rr), np.asarray(cc))),
                         shape=(len(upper), len(objective))).tocsc()
+    strict = bool(strict_caps) and not _relax_corridors
+    first_budget = time_limit * .65 if strict else time_limit
     result = milp(np.asarray(objective),
                   integrality=np.r_[np.ones(n), np.zeros(len(objective)-n)],
                   bounds=Bounds(0., 1.),
                   constraints=LinearConstraint(matrix, -np.inf, np.asarray(upper)),
-                  options={"time_limit": time_limit, "mip_rel_gap": .01})
+                  options={"time_limit": first_budget, "mip_rel_gap": .01})
     if result.x is None or result.status not in (0, 1):
+        if strict:
+            return select_network(data, time_limit=max(.1, time_limit-first_budget), _relax_corridors=True)
         return {"ok": False, "error": "MILP sieci: brak rozwiązania dopuszczalnego"}
     values = result.x[:n]
     selected = {i for i, x in enumerate(values) if x > .5}
     if not 1 <= len(selected) <= max_lines or any(not math.isfinite(x) or abs(x-round(x)) > 1e-5 for x in values):
         return {"ok": False, "error": "MILP sieci: nieprawidłowy zestaw linii"}
+
+    excess = any(len(selected.intersection(ids)) > maximum for maximum, ids in strict_caps)
+    if excess and not _relax_corridors:
+        return {"ok": False, "error": "MILP sieci: przekroczony limit linii korytarza"}
 
     if any(not selected.intersection(group) for group in protected):
         return {"ok": False, "error": "MILP sieci: naruszona ochrona dostępności"}
@@ -165,13 +203,14 @@ def select_network(data, time_limit=35.):
             transfer_demand += w
     if direct_demand + transfer_demand + max(.001, min_served * 1e-8) < min_served:
         return {"ok": False, "error": "MILP sieci: naruszony minimalny potencjał obsługi"}
-    cost = sum(costs[i] for i in selected)
+    cost = sum(costs[i] for i in selected) + sum(v for v, ids in stop_specs if selected.intersection(ids))
     for demand, target, sh, du, capacity, through in corridor_specs:
         cost += sh * max(0., demand-sum(v for i,v in capacity if i in selected))
         cost += du * max(0, len(selected.intersection(through))-target)
     score = direct_demand + transfer_weight*transfer_demand - cost
     gap = getattr(result, "mip_gap", None)
     return {"ok": True, "selected": sorted(selected), "optimal": result.status == 0,
+            "corridorLimitRelaxed": bool(excess),
             "gap": float(gap) if gap is not None and math.isfinite(gap) else None,
             "direct": direct_demand, "transfer": transfer_demand,
             "cost": cost, "score": score, "modeledDemand": sum(w for w, _, _ in parsed)}

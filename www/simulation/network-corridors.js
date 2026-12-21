@@ -65,15 +65,19 @@
   for(const k of keys)for(const m of scenarios){const a=m?.get(k);if(!a)continue;for(let h=0;h<24;h++){const n=Math.max(a[h*2]||0,a[h*2+1]||0);hourly[h]=Math.max(hourly[h],n);if(n>peak){peak=n;peakHour=h;peakEdge=k}}}
   return {hourly,peak,peakHour,peakEdge};
  }
- function discover(routes,scenarios=[],{pointKey=key,dist=distance,minKm=1.5,minLines=3,maxCorridors=24}={}){
+ function discover(routes,scenarios=[],{pointKey=key,dist=distance,minKm=1.5,minLines=3,maxCorridors=120}={}){
   const {edges,paths}=roadIndex(routes,{pointKey,dist}),proposals=[],seen=new Set();
   for(const [i,l] of routes.entries()){
    if(l.circular||l.oneWay||l.manualDirections)continue;
    const list=paths[i],stops=(l.stops||[]).slice().sort((a,b)=>a-b);
-   for(let start=0;start<list.length;){
-    const first=edges.get(list[start].key);if(first?.ids.size<minLines||!first){start++;continue}
+   // Restart the scan at higher common-line counts too. Otherwise the
+   // first three sharing an approach hide the dense interurban core.
+   const maxSupport=list.reduce((n,e)=>Math.max(n,edges.get(e.key)?.ids.size||0),0);
+   const thresholds=[...new Set([minLines,4,6,8,12,16,24,32,48,64,maxSupport])].filter(n=>n>=minLines&&n<=maxSupport).sort((a,b)=>a-b);
+   for(const count of thresholds)for(let start=0;start<list.length;){
+    const first=edges.get(list[start].key);if(first?.ids.size<count||!first){start++;continue}
     let end=start+1,members=new Set(first.ids);
-    while(end<list.length){const ids=edges.get(list[end].key)?.ids;if(!ids)break;const common=new Set([...members].filter(j=>ids.has(j)));if(common.size<minLines)break;members=common;end++}
+    while(end<list.length){const ids=edges.get(list[end].key)?.ids;if(!ids)break;const common=new Set([...members].filter(j=>ids.has(j)));if(common.size<count)break;members=common;end++}
     const inside=stops.filter(j=>j>=start&&j<=end),a=inside[0],b=inside.at(-1);
     if(inside.length>=2&&b>a){
      const rows=list.slice(a,b),km=rows.reduce((n,e)=>n+e.km,0);
@@ -93,13 +97,15 @@
     start=end;
    }
   }
-  proposals.sort((a,b)=>b.peak-a.peak||b.score-a.score||b.km-a.km);
+  // Retain the section with the most duplicate routes before removing
+  // overlapping proposals; that is the corridor which needs consolidation.
+  proposals.sort((a,b)=>b.members.length-a.members.length||b.score-a.score||b.km-a.km);
   const selected=[];
   for(const c of proposals){
-   if(selected.some(s=>{if(c.peak>0&&c.peakEdge===s.peakEdge)return true;let overlap=0;for(const k of c.keys)if(s.keys.has(k))overlap+=edges.get(k)?.km||0;return overlap>=.65*Math.min(c.km,s.km)}))continue;
+   if(selected.some(s=>{let overlap=0;for(const k of c.keys)if(s.keys.has(k))overlap+=edges.get(k)?.km||0;return overlap>=.65*Math.min(c.km,s.km)}))continue;
    selected.push(c);if(selected.length>=maxCorridors)break;
   }
-  return selected;
+  return selected.sort((a,b)=>b.peak-a.peak||b.score-a.score||b.km-a.km);
  }
  function cut(l,a,b,{dist=distance}={}){
   if(b<=a)return null;
@@ -107,6 +113,18 @@
   if(km<.35)return null;
   const stops=[...new Set([0,...(l.stops||[]).filter(i=>i>a&&i<b).map(i=>i-a),path.length-1])].sort((a,b)=>a-b);
   return {path,km,stops,tier:l.tier||'peripheral'};
+ }
+ function sectionProfile(l,a,b,pointKey=key){
+  if(!Array.isArray(l.directionVariants)||!Array.isArray(l.directionResults))return null;
+  const section=new Set(tripEdges(l.path.slice(a,b+1),pointKey).map(e=>e.key)),hourly=Array(24).fill(0);
+  let found=false;
+  for(const [d,v] of l.directionVariants.entries()){
+   const loads=l.directionResults[d]?.loads;if(!loads||!v?.path?.length)continue;
+   const hit=v.path.slice(1).map((p,i)=>section.has(edge(v.path[i],p,pointKey)));
+   if(!hit.some(Boolean))continue;found=true;
+   for(let h=0;h<24;h++){let n=0;for(let i=0;i<hit.length;i++){n+=Number(loads[h*2]?.[i])||0;if(hit[i])hourly[h]=Math.max(hourly[h],n)}}
+  }
+  return found?hourly:null;
  }
  // A cut only uses existing physical stop positions and actual routed
  // sections. Old through routes remain available to protect direct trips.
@@ -119,7 +137,7 @@
   }
   for(const [ci,c] of corridors.entries()){
    const source=routes[c.source];
-   offer(cut(source,c.a,c.b,{dist}),{tier:'main',corridorRole:'trunk',corridorId:ci,parts:[c.source],hourlyProfile:source.hourlyProfile||null});
+   offer(cut(source,c.a,c.b,{dist}),{tier:'main',corridorRole:'trunk',corridorId:ci,parts:[c.source],hourlyProfile:null});
    if(c.shortA!==c.a||c.shortB!==c.b)offer(cut(source,c.shortA,c.shortB,{dist}),{tier:'main',corridorRole:'trunk',corridorId:ci,shortTurn:true,parts:[c.source]});
    for(const id of c.members){
     const l=routes[id];if(l.circular||l.oneWay||l.manualDirections)continue;
@@ -128,40 +146,88 @@
     const lo=Math.min(a,b),hi=Math.max(a,b),section=tripEdges(l.path.slice(lo,hi+1),pointKey,dist);
     const shared=section.reduce((n,e)=>n+(c.keys.has(e.key)?e.km:0),0);
     if(shared<c.km*.85||shared<section.reduce((n,e)=>n+e.km,0)*.85)continue;
-    const profile=l.hourlyProfile||null;
-    offer(cut(l,0,lo,{dist}),{tier:'secondary',corridorRole:'feeder',corridorId:ci,parts:[id],hourlyProfile:profile});
-    offer(cut(l,hi,l.path.length-1,{dist}),{tier:'secondary',corridorRole:'feeder',corridorId:ci,parts:[id],hourlyProfile:profile});
+    offer(cut(l,0,lo,{dist}),{tier:'secondary',corridorRole:'feeder',corridorId:ci,parts:[id],hourlyProfile:sectionProfile(l,0,lo,pointKey)||l.hourlyProfile||null});
+    offer(cut(l,hi,l.path.length-1,{dist}),{tier:'secondary',corridorRole:'feeder',corridorId:ci,parts:[id],hourlyProfile:sectionProfile(l,hi,l.path.length-1,pointKey)||l.hourlyProfile||null});
    }
    if(out.length>=maxAdded)break;
   }
   return out;
  }
  function price(candidates,corridors,{pointKey=key,dist=distance,occupancy=.75,estimate,profile}={}){
+  const maxCapacity=120*occupancy*6;
   const constraints=corridors.map(c=>({peak:c.peak,peakHour:c.peakHour,km:c.km,from:c.from,to:c.to,baselineLines:c.members.length,
-   desired:Math.max(1,Math.ceil(c.peak/(120*occupancy*3))),through:[],capacity:[],headway:c.peak>=120?20:c.peak>=60?30:null}));
+   desired:c.peak>maxCapacity?2:1,maxThrough:2,through:[],capacity:[]}));
   const routes=candidates.map((l,i)=>{
-   const list=tripEdges(l.path,pointKey,dist),keys=new Set(list.map(e=>e.key)),matches=[];
+   const list=tripEdges(l.path,pointKey,dist),keys=new Set(list.map(e=>e.key)),matches=[],dedicated=[];
    for(const [j,c] of corridors.entries()){
     const shared=list.reduce((n,e)=>n+(c.keys.has(e.key)?e.km:0),0);
-    if(!l.oneWay&&!l.circular&&!l.manualDirections&&(shared>=.85*c.km||l.shortTurn&&l.corridorId===j&&keys.has(c.peakEdge)))matches.push(j);
+    if(shared>=.85*c.km)matches.push(j);
+    // Capacity is assigned to a route designed FOR this corridor, not
+    // every line passing through it (especially a distant rural tail).
+    if(!l.oneWay&&!l.circular&&!l.manualDirections&&
+       ((shared>=.85*c.km&&shared>=.65*l.km)||(l.shortTurn&&l.corridorId===j&&keys.has(c.peakEdge))))dedicated.push(j);
    }
-   let hourly=l.hourlyProfile||profile(l),headway=null;
-   if(matches.length){
-    hourly=Array.from(hourly||Array(24).fill(0),(v,h)=>Math.max(v,...matches.map(j=>corridors[j].hourly[h]/Math.max(1,Math.ceil(corridors[j].peak/(120*occupancy*6))))));
-    const targets=matches.map(j=>constraints[j].headway).filter(Boolean);if(targets.length)headway=Math.min(...targets);
+   let hourly=l.hourlyProfile||profile(l),role=l.corridorRole==='feeder'?'feeder':null;
+   if(dedicated.length){
+    hourly=Array.from(hourly||Array(24).fill(0),(v,h)=>Math.max(v,...dedicated.map(j=>Math.min(maxCapacity,corridors[j].hourly[h]/constraints[j].desired))));
+    role='trunk';
    }
    const cycle=l.directionVariants?.length&&l.directionVariants.every(v=>Number.isFinite(v?.km))?l.directionVariants.reduce((n,v)=>n+v.km,0):(l.oneWay||l.circular?1:2)*l.km;
-   const service=(matches.length||l.corridorRole)?estimate(l.km,hourly||Array(24).fill(0),occupancy,{cycleKm:cycle,maxHeadway:headway}):l.service;
-   const r={...l,service:service||null,hourlyProfile:hourly,...(matches.length?{corridorRole:'trunk',corridorHeadway:headway}:{})};
+   const service=(dedicated.length||role==='feeder')?estimate(l.km,hourly||Array(24).fill(0),occupancy,{cycleKm:cycle}):l.service||estimate(l.km,hourly||Array(24).fill(0),occupancy,{cycleKm:cycle});
+   // No inherited trunk status/headway: final frequency is based on this
+   // route's own assigned passengers, not on all passengers on the road.
+   const {corridorRole,corridorHeadway,...geometry}=l;
+   const r={...geometry,service:service||null,hourlyProfile:hourly,...(role?{corridorRole:role}:{})};
    for(const [j,c] of corridors.entries()){
-    const q=constraints[j];if(matches.includes(j)&&!l.shortTurn)q.through.push(i);
-    if(l.oneWay||l.circular||!keys.has(c.peakEdge)||!service)continue;
+    const q=constraints[j];if(matches.includes(j))q.through.push(i);
+    // Crossing one busy urban edge is not service of the whole corridor.
+    if(!matches.includes(j)||!keys.has(c.peakEdge)||!service)continue;
     const interval=service.intervals?.[q.peakHour],available=interval?60/interval*(cap[service.type]||0)*occupancy:0;
     if(available>0)q.capacity.push([i,available]);
    }
    return r;
   });
-  return {routes,constraints:constraints.filter(q=>q.through.length||q.capacity.length)};
+  return {routes,constraints:constraints.filter(q=>q.through.length>=3)};
  }
- return {seedPrimary,measured,discover,alternatives,price,edge};
+ // Access repairs run after the MILP. Recheck the actual chosen geometry:
+ // trim excess through lines at common stops rather than just relabelling
+ // them. Every stop must remain served, and a feeder must be reversible.
+ function consolidate(routes,corridors,{pointKey=key,dist=distance,canReverse=()=>true,profile=l=>l.hourlyProfile||l.hourly||[],maxThrough=2}={}){
+  let active=routes.slice(),changed=0,feeders=0;
+  corridors=[...new Map(corridors.map(c=>[[...c.keys].sort().join(';'),c])).values()];
+  const cache=new WeakMap(),segments=l=>{if(!cache.has(l))cache.set(l,tripEdges(l.path,pointKey,dist));return cache.get(l)};
+  const stops=l=>(l.stops||[]).filter(i=>Number.isInteger(i)&&l.path[i]);
+  const match=(l,c)=>{const a=segments(l);let km=0,lo=-1,hi=-1;for(let i=0;i<a.length;i++)if(c.keys.has(a[i].key)){km+=a[i].km;if(lo<0)lo=i;hi=i+1}return {l,km,lo,hi}};
+  const matches=c=>active.map(l=>match(l,c)).filter(v=>v.km>=.85*c.km);
+  const served=ls=>new Set(ls.flatMap(l=>stops(l).map(i=>pointKey(l.path[i]))));
+  for(const c of corridors){
+   const rows=matches(c);if(rows.length<=maxThrough)continue;
+   rows.sort((a,b)=>(b.km/b.l.km-a.km/a.l.km)*40+
+     (Math.max(0,...(profile(b.l)||[]))-Math.max(0,...(profile(a.l)||[])))*.1||
+     a.l.km-b.l.km);
+   const keep=rows.slice(0,maxThrough).map(v=>v.l),transferStops=served(keep);
+   for(const {l,lo,hi} of rows.slice(maxThrough).reverse()){
+    if(!active.includes(l)||l.oneWay||l.circular||l.manualDirections)continue;
+    const shared=stops(l).filter(i=>i>=lo&&i<=hi&&transferStops.has(pointKey(l.path[i])));
+    if(shared.length<2)continue;
+    const a=shared[0],b=shared.at(-1),pieces=[];
+    if(a>0)pieces.push(cut(l,0,a,{dist}));
+    if(b<l.path.length-1)pieces.push(cut(l,b,l.path.length-1,{dist}));
+    if(pieces.some(p=>!p||!canReverse(p.path)||match(p,c).km>=.85*c.km))continue;
+    const remaining=active.filter(r=>r!==l),already=served(remaining);
+    // Do not create two services to replace one. Entirely redundant tails
+    // need no feeder at all; two distinct uncovered tails belong in the
+    // global candidate model (where they can be attached to another line).
+    const necessary=pieces.filter(p=>stops(p).some(i=>!already.has(pointKey(p.path[i]))));
+    if(necessary.length>1)continue;
+    const coverage=served([...remaining,...necessary]);
+    if(stops(l).some(i=>!coverage.has(pointKey(l.path[i]))))continue;
+    const replacement=necessary.map(p=>({...p,name:l.name,color:l.color,interval:30,vehicleType:'mini',corridorRole:'feeder'}));
+    active=[...remaining,...replacement];changed++;feeders+=replacement.length;
+   }
+  }
+  const excess=corridors.map(c=>({from:c.from,to:c.to,km:c.km,lines:matches(c).map(v=>v.l.name)})).filter(c=>c.lines.length>maxThrough);
+  return {routes:active,report:{changed,feeders,excess}};
+ }
+ return {seedPrimary,measured,discover,alternatives,price,edge,sectionProfile,consolidate};
 });
