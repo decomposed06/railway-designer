@@ -152,8 +152,20 @@ absorb short feeders or remove unused duplicated stop sequences. A new
 assignment and capacity MILP must prove that fleet/km do not increase, cost
 decreases, previously active stops remain served, and base ridership and
 access do not deteriorate (0.5-trip numeric tolerance). On failure retain
-the first valid draft. The review remains explicit; the project is not
-overwritten while generating or on rejection. These tests are heuristic
+the first generated draft. Generation automatically saves the selected
+routes before frequency calculation, then saves the calculated network
+before the walking-access comparison. Capacity, journey loss, incomplete
+directions, higher costs and coverage issues are diagnostics in the
+non-modal progress panel and report, not grounds for blocking a save.
+If calculation fails, preserve the latest available nonempty draft. If
+server synchronization fails, keep the latest draft in the current tab
+with retry and JSON export. The frequency model still validates its own
+solution and retains its baseline if reconstruction fails. Manual
+frequency recalculation and manual slimming retain their explicit review;
+optional automatic slimming only applies a validated improvement, without
+waiting for confirmation. The frequency calculation supplies the actual
+assignment check instead of repeating up to three full preliminary
+assignments. These tests are heuristic
 candidate generation plus exact checks of the chosen variants, not a proof
 of the globally cheapest or geographically maximal bus network.
 

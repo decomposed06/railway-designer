@@ -36,10 +36,21 @@ test('frequency review retains existing behavior',async()=>{
  const {doc,layer}=fixture();assert.equal(await review.ask({valid:true},doc),true);
  const p=review.ask({valid:false},doc);layer().handlers.keydown({key:'Escape',preventDefault(){},stopPropagation(){}});assert.equal(await p,false);assert.equal(review.isCancelled(review.cancelled()),true);
 });
-test('generation and slimming use explicit in-page review before the server write',()=>{
+test('generation autosaves routes and calculated variant without waiting for review',()=>{
  const s=readFileSync(require.resolve('../www/simulation/demand.js'),'utf8');
- assert.doesNotMatch(s,/confirm\((?:summary|msg)\+/);
- assert.match(s,/await reviewNetworkVariant\(\{title:compare\?'Sprawdź koszty i pokrycie przed zapisem':'Nowa sieć gotowa do zapisu'[\s\S]*?downloadNetworkVariant\(lawful\.routes[\s\S]*?throw milpPlanReview\.cancelled\(\);[\s\S]*?if\(lines!==originalProject\)[\s\S]*?persistNetwork\(lawful\.routes\)/);
- assert.match(s,/await reviewNetworkVariant\(\{title:'Odchudzona sieć gotowa do zapisu'[\s\S]*?persistNetwork\(trial\)/);
+ const g=s.slice(s.indexOf('generate.onclick=async()=>'),s.indexOf('async function exportSingleLineSvg'));
+ assert.doesNotMatch(g,/reviewNetworkVariant|milpPlanReview\.ask|milpPlanReview\.cancelled/);
+ assert.match(g,/await saveGeneratedDraft\(recoveryRoutes,false\)[\s\S]*?await balanceNetwork\(draft,\{shared:true,review:false\}\)/);
+ assert.match(g,/await saveGeneratedDraft\(lawful\.routes,true\)[\s\S]*?buildCoverageGraph/);
+ assert.match(g,/if\(!quality.ok\)warnGeneration/);
+ assert.match(g,/if\(overloaded.length\)warnGeneration/);
+ assert.match(g,/if\(recoveryRoutes\?\.length[\s\S]*?await saveGeneratedDraft\(routes,recoveryCalculated\)/);
+ assert.match(g,/persistNetwork\(routes,\{background:true\}\)/);
+ assert.match(s,/if\(!background\)alert\(syncStatus.textContent\)/);
+ assert.match(s,/if\(background&&\(!serverReady\|\|serverFailed\)\)\{serverFailed=true;failedSave=\{serialized,published:false\}/);
+ assert.match(g,/netOutcome.hidden=false/);
+ // Manual slimming still has a separate acceptance gate; auto-slimming does not.
+ assert.match(s,/if\(!background&&!await reviewNetworkVariant\(\{title:'Odchudzona sieć gotowa do zapisu'[\s\S]*?persistNetwork\(trial,\{background\}\)/);
+ assert.match(g,/slimCurrentNetwork\(\{background:true\}\)/);
  assert.match(s,/pendingNetworkSaves\|\|serverFailed\|\|pendingNetworkReview/);
 });
