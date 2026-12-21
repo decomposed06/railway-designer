@@ -34,5 +34,67 @@
   for(let i=0;i<rows.length;i++)for(let j=0;j<cols.length;j++)kernel[i][j]*=ratio[ri[i]][ci[j]];
   m.summary.odTargets=as.flatMap((a,i)=>bs.map((b,j)=>({from:a,to:b,target:target[i][j]}))).filter(v=>v.target>0.001);
  }
- return {valid,margins,calibrateKernel};
+ // Fit a positive matrix, then allocate integers without violating either margin.
+ // Floors are clipped if IPF has not fully converged; the residual is always
+ // feasible because each block is a complete bipartite graph.
+ function allocateMatrix(weights,rows,cols){
+  const nr=rows.length,nc=cols.length,r=Array.from(rows),c=Array.from(cols);
+  if(sum(r)!==sum(c))throw Error('GUS: różne marginesy macierzy');
+  const out=Array.from({length:nr},()=>new Float64Array(nc));
+  if(!sum(r))return {out,fit:out};
+  const u=new Float64Array(nr),v=new Float64Array(nc);v.fill(1);
+  for(let t=0;t<100;t++){
+   for(let i=0;i<nr;i++){let n=0;for(let j=0;j<nc;j++)n+=weights[i][j]*v[j];u[i]=r[i]?r[i]/n:0}
+   for(let j=0;j<nc;j++){let n=0;for(let i=0;i<nr;i++)n+=weights[i][j]*u[i];v[j]=c[j]?c[j]/n:0}
+   let error=0;for(let i=0;i<nr;i++){let n=0;for(let j=0;j<nc;j++)n+=weights[i][j]*u[i]*v[j];error=Math.max(error,Math.abs(n-r[i])/Math.max(1,r[i]))}if(error<1e-7)break;
+  }
+  const fit=weights.map((w,i)=>Float64Array.from(w,(x,j)=>x*u[i]*v[j])),fractions=[];
+  function take(i,j,n){out[i][j]+=n;r[i]-=n;c[j]-=n}
+  for(let i=0;i<nr;i++)for(let j=0;j<nc;j++){
+   const x=fit[i][j];if(!Number.isFinite(x)||x<0)throw Error('GUS: nieprawidłowy wynik IPF');
+   take(i,j,Math.min(r[i],c[j],Math.floor(x)));
+   if(x%1>0)fractions.push([x%1,i,j]);
+  }
+  fractions.sort((a,b)=>b[0]-a[0]);for(const [,i,j] of fractions)if(r[i]&&c[j])take(i,j,1);
+  for(let i=0;i<nr;i++)if(r[i])for(let j=0;j<nc&&r[i];j++)if(c[j])take(i,j,Math.min(r[i],c[j]));
+  if(sum(r)||sum(c))throw Error('GUS: niezbilansowana macierz całkowita');
+  return {out,fit};
+ }
+ function groups(codes,margins){
+  const map=new Map();codes.forEach((k,i)=>{if(!margins[i])return;if(!map.has(k))map.set(k,[]);map.get(k).push(i)});
+  return [...map].map(([code,indices])=>({code,indices,total:sum(indices.map(i=>margins[i]))}));
+ }
+ // First enforce municipal OD quotas; then distribute each quota to actual
+ // homes and workplaces, and fit micro-OD within that block. No phantom jobs.
+ async function allocateCalibrated(kernel,rows,cols,m,emit,stage=async()=>{}){
+  const A=groups(m.originCodes,rows),B=groups(m.jobCodes,cols),nr=A.length,nc=B.length;
+  const R=A.map(a=>a.total),C=B.map(b=>b.total);
+  const homeWeights=A.map(a=>a.indices.map(()=>new Float64Array(nc)));
+  const jobWeights=B.map(b=>b.indices.map(()=>new Float64Array(nr)));
+  const weights=A.map(()=>new Float64Array(nc));
+  for(let a=0;a<nr;a++)for(let b=0;b<nc;b++){
+   let base=0;const I=A[a].indices,J=B[b].indices;
+   for(let x=0;x<I.length;x++)for(let y=0;y<J.length;y++){
+    const i=I[x],j=J[y],w=Math.max(1e-100,kernel[i][j]);
+    homeWeights[a][x][b]+=w*cols[j];jobWeights[b][y][a]+=w*rows[i];base+=w*rows[i]*cols[j];
+   }
+   weights[a][b]=m.prior(A[a].code,B[b].code)??Math.max(1e-30,base/Math.max(1,sum(R)));
+  }
+  const {out:quota,fit}=allocateMatrix(weights,R,C);
+  m.summary.mode='BDL + NSP (bilans OD)';
+  m.summary.odTargets=A.flatMap((a,i)=>B.map((b,j)=>({from:a.code,to:b.code,target:fit[i][j],quota:quota[i][j]}))).filter(v=>v.target>0.001||v.quota);
+  const home=A.map((a,i)=>allocateMatrix(homeWeights[i],a.indices.map(k=>rows[k]),Array.from(quota[i])).out);
+  const job=B.map((b,j)=>allocateMatrix(jobWeights[j],b.indices.map(k=>cols[k]),A.map((_,i)=>quota[i][j])).out);
+  let done=0;
+  for(let a=0;a<nr;a++)for(let b=0;b<nc;b++){
+   if(!quota[a][b])continue;
+   if(++done%5===1)await stage('Kalibracja GUS – przypisanie relacji gminnych',done,nr*nc);
+   const I=A[a].indices.filter((_,x)=>home[a][x][b]>0),J=B[b].indices.filter((_,y)=>job[b][y][a]>0);
+   const r=A[a].indices.map((_,x)=>home[a][x][b]).filter(n=>n>0),c=B[b].indices.map((_,y)=>job[b][y][a]).filter(n=>n>0);
+   const w=I.map(i=>Float64Array.from(J,j=>Math.max(1e-100,kernel[i][j])));
+   const {out}=allocateMatrix(w,r,c);
+   for(let x=0;x<I.length;x++)for(let y=0;y<J.length;y++)if(out[x][y])emit(I[x],J[y],out[x][y]);
+  }
+ }
+ return {valid,margins,calibrateKernel,allocateCalibrated,allocateMatrix};
 });

@@ -3,7 +3,7 @@ const source=fs.readFileSync('www/simulation/demand.js','utf8');
 const start=source.indexOf('function busRoadFactor(');
 const end=source.indexOf('\n}',source.indexOf('return {assign,route,preferredPoints,',start))+2;
 assert(start>=0&&end>start,'Extract production road graph');
-const ctx=vm.createContext({});
+const ctx=vm.createContext({networkPerformance:require('../www/simulation/network-performance.js')});
 vm.runInContext(`
 const cell=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)];
 const key=p=>cell(p).join(',');
@@ -67,3 +67,17 @@ assert.deepEqual(Array.from(g.preferredPoints(latlon(d),.1),p=>Array.from(p)),wa
 assert.deepEqual(Array.from(g.preferredPoints(latlon(d),.03),p=>Array.from(p)),wanted(d));
 assert.deepEqual(Array.from(g.preferredPoints(latlon(d),.1,p=>Math.abs(p[0]-latlon(d)[0])<1e-8),p=>Array.from(p)),wanted(d),'Respect actual walking-access predicate');
 console.log('Bus road access, strict automatic priority, manual routing and destination snapping tests OK');
+// Return stops must lie on the opposing carriageway, not repeatedly send
+// the bus around the entire one-way loop to the forward stop.
+const forward=[0,.5,1,1.5,2].map(x=>pt(x,0));
+const backward=[2,1.5,1,.5,0].map(x=>pt(x,.05));
+const dual=graph([f(forward,{highway:'primary',oneway:'yes'}),f(backward,{highway:'primary',oneway:'yes'}),f([forward.at(-1),backward[0]],{highway:'residential'}),f([backward.at(-1),forward[0]],{highway:'residential'})],true,true);
+const seq=forward.slice().reverse().map(latlon),original={path:[],km:0,stopKm:[0],stopPositions:seq,stops:seq};
+for(let i=1;i<seq.length;i++){const leg=dual.route(seq[i-1],seq[i]);original.path.push(...(original.path.length?leg.path.slice(1):leg.path));original.km+=leg.km;original.stopKm.push(original.km)}
+const recovered=dual.recoverDirectionalStops(seq,original);
+assert(recovered.km<original.km*.4,'Avoid repeated laps of a divided road');
+assert.equal(recovered.stopPositions.length,seq.length);
+assert.deepEqual(Array.from(recovered.stopPositions[1]),latlon(backward[1]));
+assert.deepEqual(Array.from(recovered.stopPositions[0]),seq[0]);
+assert.deepEqual(Array.from(recovered.stopPositions.at(-1)),seq.at(-1));
+console.log('Directional stops: adjacent carriageway recovery OK');

@@ -89,12 +89,42 @@ function demandRoadGraph(features,bus=false,directed=false){
  }
  const routeCache=networkPerformance.routeMemo(computeRoute);
  function route(a,b,manual=false){const start=snap(a),end=snap(b);return start<0||end<0?null:routeCache.route(start,end,manual)}
+ // Recover directional stops on the adjacent carriageway rather than forcing
+ // every return trip to visit the exact vertex used in the forward direction.
+ function directionalStopCandidates(p,prev,next){
+  const exact=snap(p),[x,y]=cell(p),found=[],radius=.12;
+  const along=(a,b)=>{const ax=(b[0]-a[0])*111,ay=(b[1]-a[1])*70,bx=(next[0]-prev[0])*111,by=(next[1]-prev[1])*70;return (ax*bx+ay*by)/Math.max(1e-12,Math.hypot(ax,ay)*Math.hypot(bx,by))};
+  for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)for(const n of bins.get([x+i,y+j].join(','))||[]){
+   if(n===exact||component[n]!==main||!nodes[n].normalRoad)continue;
+   const q=nodes[n].p,delta=dist(p,q);if(delta>radius||!nodes[n].adj.some(([v])=>along(q,nodes[v].p)>.35))continue;
+   found.push({n,delta});
+  }
+  found.sort((a,b)=>a.delta-b.delta||a.n-b.n);
+  const selected=[];for(const {n} of found){if(selected.some(q=>dist(q,nodes[n].p)<.025))continue;selected.push(nodes[n].p);if(selected.length===2)break}
+  return [...(exact<0?[]:[nodes[exact].p]),...selected];
+ }
+ function recoverDirectionalStops(seq,original){
+  if(seq.length<3||!original)return original;
+  const candidate=seq.map((p,i)=>i===0||i===seq.length-1?[original.stopPositions[i]]:directionalStopCandidates(p,seq[i-1],seq[i+1]));
+  let states=[{cost:0,km:0,p:candidate[0][0],prev:null,leg:null}];
+  for(let i=1;i<candidate.length;i++){
+   const next=[];for(const p of candidate[i]){
+    let best=null;for(const a of states){const r=route(a.p,p);if(!r?.path?.length)continue;const cost=a.cost+r.km+4*dist(p,seq[i]);if(!best||cost<best.cost)best={cost,km:a.km+r.km,p,prev:a,leg:r}}
+    if(best)next.push(best);
+   }
+   if(!next.length)return original;states=next;
+  }
+  let best=states.reduce((a,b)=>a.cost<b.cost?a:b);if(best.km>=original.km*.85)return original;
+  const legs=[],positions=[];for(let q=best;q;q=q.prev){positions.push(q.p);if(q.leg)legs.push(q.leg)}positions.reverse();legs.reverse();
+  const path=[],stopKm=[0];let km=0;for(const r of legs){path.push(...(path.length?r.path.slice(1):r.path));km+=r.km;stopKm.push(km)}
+  return path.length>1?{path,km,stopKm,stops:seq,stopPositions:positions}:original;
+ }
  const canReverse=path=>path.every((p,i)=>{
  if(!i)return true;
  const u=ids.get([p[1],p[0]].join(',')),q=path[i-1],v=ids.get([q[1],q[0]].join(','));
  return u!==undefined&&v!==undefined&&nodes[u].adj.some(edge=>edge[0]===v);
  });
- return {assign,route,preferredPoints,canReverse,features,routeStats:routeCache.stats,routeManual:(a,b)=>route(a,b,true),snapPoint:p=>{const i=snap(p);return i<0?null:nodes[i].p},inspect:p=>{const i=snap(p);return i<0?'brak węzła głównej sieci w promieniu 1 km':'węzeł '+dist(p,nodes[i].p).toFixed(3)+' km od punktu'}}
+ return {assign,route,preferredPoints,canReverse,recoverDirectionalStops,features,routeStats:routeCache.stats,routeManual:(a,b)=>route(a,b,true),snapPoint:p=>{const i=snap(p);return i<0?null:nodes[i].p},inspect:p=>{const i=snap(p);return i<0?'brak węzła głównej sieci w promieniu 1 km':'węzeł '+dist(p,nodes[i].p).toFixed(3)+' km od punktu'}}
 }
 
 const demandPane=map.getPane('demandFlows')||map.createPane('demandFlows');demandPane.style.zIndex='350';demandPane.style.pointerEvents='none';const canvas=L.canvas({padding:.3,pane:'demandFlows'}),layer=L.layerGroup().addTo(map);const showFlows=document.createElement('input');showFlows.type='checkbox';showFlows.checked=true;const showLabel=document.createElement('label');showLabel.append(showFlows,' Pokaż potoki');const flowToggle=L.layerGroup().addTo(map);layerControl.addOverlay(flowToggle,'Potoki podróży');flowToggle.on('add remove',()=>{showFlows.checked=map.hasLayer(flowToggle);demandPane.style.display=(showFlows.checked||manualFocus)?'':'none'});let flows=[];let demandGenerationParameters=null;let workDemandVersion=0;let poiDiagnostics={};let poiCalculatedAt=null;let workSummary='';let networkFeatures=[];let residentialHubs=[];
@@ -121,7 +151,7 @@ async function planDirectionalGeometry(routes,{reference=false}={}){
  // the old assignment fallback for incomplete directions. Do not repair or
  // overwrite a manually edited route merely to compute the reference.
  if(reference&&saved?.length===expected){if(!saved.every(Boolean))failed++;continue}
- if(l.manualDirections){if(saved?.length===expected&&saved.every(Boolean))continue;if(reference){failed++;continue}throw Error('Niepełny zapis ręcznej trasy linii '+l.name+' – automatyczne nadpisanie zablokowane');}const indices=lineStops(l),points=indices.map(i=>l.path[i]);const variants=[];for(const seq of (l.circular||l.oneWay?[points]:[points,[...points].reverse()])){const path=[],stopKm=[0],stopPositions=[];let km=0,valid=true;for(let i=1;i<seq.length;i++){if(stopKey(seq[i-1])===stopKey(seq[i])){stopKm.push(km);stopPositions.push(stopPositions.at(-1)||seq[i]);continue;}const r=directionGraph.route(seq[i-1],seq[i]);if(!r?.path?.length||(path.length&&dist(path.at(-1),r.path[0])>.001)){valid=false;break}if(!path.length)stopPositions.push(r.path[0]);path.push(...(path.length?r.path.slice(1):r.path));km+=r.km;stopKm.push(km);stopPositions.push(r.path.at(-1))}variants.push(valid&&path.length>1?{path,km,stopKm,stops:seq,stopPositions}:null)}l.directionVariants=variants;l.directionSource=JSON.stringify(l.path);if(variants.some(v=>!v))failed++;if(j%5===0)await netStage('Wyznaczanie kierunków jazdy: '+(j+1)+' / '+routes.length);}
+ if(l.manualDirections){if(saved?.length===expected&&saved.every(Boolean))continue;if(reference){failed++;continue}throw Error('Niepełny zapis ręcznej trasy linii '+l.name+' – automatyczne nadpisanie zablokowane');}const indices=lineStops(l),points=indices.map(i=>l.path[i]);const variants=[];for(const seq of (l.circular||l.oneWay?[points]:[points,[...points].reverse()])){const path=[],stopKm=[0],stopPositions=[];let km=0,valid=true;for(let i=1;i<seq.length;i++){if(stopKey(seq[i-1])===stopKey(seq[i])){stopKm.push(km);stopPositions.push(stopPositions.at(-1)||seq[i]);continue;}const r=directionGraph.route(seq[i-1],seq[i]);if(!r?.path?.length||(path.length&&dist(path.at(-1),r.path[0])>.001)){valid=false;break}if(!path.length)stopPositions.push(r.path[0]);path.push(...(path.length?r.path.slice(1):r.path));km+=r.km;stopKm.push(km);stopPositions.push(r.path.at(-1))}variants.push(valid&&path.length>1?{path,km,stopKm,stops:seq,stopPositions}:null)}if(variants.length===2&&variants.every(Boolean)){for(let i=0;i<2;i++){if(variants[i].km>variants[1-i].km*1.5+2){variants[i]=directionGraph.recoverDirectionalStops(variants[i].stops,variants[i]);}}}l.directionVariants=variants;l.directionSource=JSON.stringify(l.path);if(variants.some(v=>!v))failed++;if(j%5===0)await netStage('Wyznaczanie kierunków jazdy: '+(j+1)+' / '+routes.length);}
  return failed;
 }
 function currentDirections(l){return l.directionSource===JSON.stringify(l.path)&&Array.isArray(l.directionVariants)?l.directionVariants:null;}
@@ -1950,9 +1980,9 @@ let assigned=0,gravityError=0;
 if(matched>0){
  const rows=calibration.rows.map(n=>n*matched/workers),cols=calibration.cols.map(n=>n*matched/positions);
  const kernel=[];for(let i=0;i<origins.length;i++){if(i%50===0)await stage('Macierz dojazdów do pracy',i,origins.length);const h=origins[i];kernel.push(Float64Array.from(jobs,j=>Math.exp(-Math.min(100,Math.LN2*Math.pow(dist(h.p,j.p)/Math.max(.1,Math.min(3,cfg.distance/8)),1.5)))))}
- await stage('Kalibracja kierunków dojazdów GUS…');gusCommutingModel.calibrateKernel(kernel,rows,cols,calibration);
+ 
  const u=new Float64Array(rows.length),v=new Float64Array(cols.length);v.fill(1);
- for(let iter=0;iter<100;iter++){await stage('Bilansowanie miejsc pracy – iteracja '+(iter+1),iter,100);
+ if(!calibration.hasMatrix)for(let iter=0;iter<100;iter++){await stage('Bilansowanie miejsc pracy – iteracja '+(iter+1),iter,100);
   for(let i=0;i<rows.length;i++){let sum=0;for(let j=0;j<cols.length;j++)sum+=kernel[i][j]*v[j];u[i]=rows[i]/sum}
   for(let j=0;j<cols.length;j++){let sum=0;for(let i=0;i<rows.length;i++)sum+=kernel[i][j]*u[i];v[j]=cols[j]/sum}
   gravityError=0;for(let i=0;i<rows.length;i++){let sum=0;for(let j=0;j<cols.length;j++)sum+=kernel[i][j]*u[i]*v[j];gravityError=Math.max(gravityError,Math.abs(sum-rows[i])/Math.max(1,rows[i]))}if(gravityError<.0001)break;
@@ -1968,9 +1998,12 @@ if(matched>0){
    add(origins[i].p,t.p,count,'work',(start+23)%24,t.id,null,0);add(t.p,origins[i].p,count,'work',(start+8)%24,t.id,null,1);
   }
  };
+ if(calibration.hasMatrix){await stage('Kalibracja kierunków dojazdów GUS…');await gusCommutingModel.allocateCalibrated(kernel,rr.slice(),cc.slice(),calibration,emit,stage);}else{
  const fractions=[];for(let i=0;i<rows.length;i++){if(i%50===0)await stage('Przypisywanie pracowników',i,rows.length);for(let j=0;j<cols.length;j++){const x=kernel[i][j]*u[i]*v[j],n=Math.min(rr[i],cc[j],Math.floor(x));emit(i,j,n);if(x%1>0)fractions.push([x%1,i,j])}}
  await stage('Porządkowanie pozostałych przydziałów…');fractions.sort((a,b)=>b[0]-a[0]);for(const [,i,j] of fractions)if(rr[i]>0&&cc[j]>0)emit(i,j,1);
  const residual=[];for(let i=0;i<rr.length;i++)if(rr[i]>0)for(let j=0;j<cc.length;j++)if(cc[j]>0)residual.push([dist(origins[i].p,jobs[j].p),i,j]);residual.sort((a,b)=>a[0]-b[0]);for(const [,i,j] of residual)if(rr[i]>0&&cc[j]>0)emit(i,j,Math.min(rr[i],cc[j]));
+ }
+ if(rr.some(n=>n!==0)||cc.some(n=>n!==0))throw Error('Niezbilansowany przydział pracowników');
 }
 gusSummary.assigned=assigned;gusSummary.relations=[...actualWorkRelations].map(([k,n])=>{const [from,to]=k.split('|');return {from,to,workers:n}});
 cfg.gusCalibration=gusSummary;
@@ -2037,7 +2070,7 @@ const classificationButton=make('button','Klasyfikacja generatorów ruchu');clas
  const g=demandGenerationParameters?.gusCalibration;if(!g){alert('Najpierw wygeneruj podróże z nowym modelem.');return}
  const d=document.createElement('dialog');d.style.cssText='max-width:min(1000px,94vw);max-height:85vh;overflow:auto';const h=document.createElement('h2');h.textContent='Kalibracja dojazdów do pracy';const p=document.createElement('p');p.textContent=g.mode+' · rok BDL: '+(g.year??'brak')+' · rok NSP: '+(g.matrixYear??'brak')+' · ludność z BDL: '+Math.round(g.populationCovered)+' / '+Math.round(g.population)+' · przypisano '+g.assigned+' pracowników. Historyczne relacje wykraczające poza region (bez przypisywania): wyjazdy '+g.externalOut+', przyjazdy '+g.externalIn+'.';d.append(h,p);
  const fmt=n=>n==null?'—':Math.round(n).toLocaleString('pl-PL'),table=document.createElement('table');const row=(values,header=false)=>{const r=table.insertRow();for(const v of values){const c=header?document.createElement('th'):r.insertCell();c.textContent=String(v);if(header)r.append(c)}};row(['Gmina','Ludność modelu','Pracujący mieszkańcy BDL','Pracujący wg siedziby BDL','Stanowiska w modelu'],true);for(const v of g.municipalities)row([v.name,fmt(v.population),fmt(v.bdlResidentsWorking),fmt(v.bdlWorkplaceWorkers),fmt(v.declaredJobs)]);d.append(table);
- const title=document.createElement('h3');title.textContent='Relacje międzygminne (osoby, nie wsiadania)';d.append(title);const rs=document.createElement('table');const name=new Map(g.municipalities.map(x=>[x.code,x.name])),targets=new Map((g.odTargets||[]).map(x=>[x.from+'|'+x.to,x.target])),actual=new Map(g.relations.map(x=>[x.from+'|'+x.to,x.workers]));const rr=(vals,head=false)=>{const tr=rs.insertRow();for(const v of vals){const c=head?document.createElement('th'):tr.insertCell();c.textContent=v;if(head)tr.append(c)}};rr(['Skąd','Dokąd','Kalibrowany cel','Przypisano','Różnica'],true);for(const k of [...new Set([...actual.keys(),...targets.keys()])].filter(k=>{const [a,b]=k.split('|');return a!==b}).sort((a,b)=>(actual.get(b)||0)-(actual.get(a)||0))){const [a,b]=k.split('|');const n=actual.get(k)||0,t=targets.get(k);rr([name.get(a)||a,name.get(b)||b,fmt(t),fmt(n),fmt(t==null?null:n-t)])}d.append(rs);const note=document.createElement('p');note.textContent='Macierz NSP jest priorytetem dojazdów, a nie sztywnym ograniczeniem każdego połączenia. Liczby miejsc pracy nie są dopisywane automatycznie. Granice gmin nie muszą pokrywać się z obszarem symulacji.';d.append(note);const close=document.createElement('button');close.textContent='Zamknij';close.onclick=()=>d.close();d.append(close);document.body.append(d);d.addEventListener('close',()=>d.remove(),{once:true});d.showModal();
+ const title=document.createElement('h3');title.textContent='Relacje międzygminne (osoby, nie wsiadania)';d.append(title);const rs=document.createElement('table');const name=new Map(g.municipalities.map(x=>[x.code,x.name])),targets=new Map((g.odTargets||[]).map(x=>[x.from+'|'+x.to,x.quota??x.target])),actual=new Map(g.relations.map(x=>[x.from+'|'+x.to,x.workers]));const rr=(vals,head=false)=>{const tr=rs.insertRow();for(const v of vals){const c=head?document.createElement('th'):tr.insertCell();c.textContent=v;if(head)tr.append(c)}};rr(['Skąd','Dokąd','Kalibrowany cel','Przypisano','Różnica'],true);for(const k of [...new Set([...actual.keys(),...targets.keys()])].filter(k=>{const [a,b]=k.split('|');return a!==b}).sort((a,b)=>(actual.get(b)||0)-(actual.get(a)||0))){const [a,b]=k.split('|');const n=actual.get(k)||0,t=targets.get(k);rr([name.get(a)||a,name.get(b)||b,fmt(t),fmt(n),fmt(t==null?null:n-t)])}d.append(rs);const note=document.createElement('p');note.textContent='Cele OD są dopasowane do dostępnych mieszkańców i rzeczywistych stanowisk w modelu. Po zaokrągleniu obowiązują jako ścisłe limity relacji gminnych; brak obserwacji NSP nie jest zerem. Liczby miejsc pracy nie są dopisywane automatycznie. Granice gmin nie muszą pokrywać się z obszarem symulacji.';d.append(note);const close=document.createElement('button');close.textContent='Zamknij';close.onclick=()=>d.close();d.append(close);document.body.append(d);d.addEventListener('close',()=>d.remove(),{once:true});d.showModal();
 });cityBox.append(workStatus,gusWorkLabel,gusWorkStatus,gusReportButton,manualButton,manualInfo,clearManualFocus,medicalButton,medicalStatus,classificationButton,railButton,railStatus);citySection.append(cityBox);
 const simBox=sidebarBox('Parametry symulacji');for(const i of Object.values(inputs))simBox.append(i.parentElement);
 const walkingBox=sidebarBox('Dostępność piesza przystanków'),walkingLabel=document.createElement('label'),walkingNote=document.createElement('small'),walkingReset=document.createElement('button');
