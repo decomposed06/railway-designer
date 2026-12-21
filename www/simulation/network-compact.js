@@ -128,6 +128,22 @@
   }
   return fallbacks.map((f,i)=>({f,score:scores[i]})).sort((a,b)=>b.score-a.score||(b.f.boarding||0)-(a.f.boarding||0)).map(x=>x.f);
  }
+ // The existing project's assignment is allowed to use its historic
+ // fallback for an incomplete saved direction. A generated candidate is
+ // never accepted on that basis; invalid working routes can be excluded.
+ function directionalRoutes(routes,getDirections,policy='strict'){
+  if(!['strict','reference','working'].includes(policy))throw Error('Nieznany tryb weryfikacji kierunków');
+  const complete=[],incomplete=[];
+  for(const l of routes){
+   const vs=getDirections(l),expected=l.circular||l.oneWay?1:2;
+   if(Array.isArray(vs)&&vs.length===expected&&vs.every(v=>v?.path?.length>=2))complete.push(l);
+   else incomplete.push(l);
+  }
+  const names=incomplete.map(l=>String(l.name));
+  if(policy==='strict'&&names.length)throw Error('Brak pełnych kierunków: '+names.join(', '));
+  if(policy==='working'&&!complete.length)throw Error('Żadna linia robocza nie ma pełnego legalnego przebiegu');
+  return {routes:policy==='working'?complete:routes,issues:names};
+ }
  function verifyQuality(base,trial,loss){
   if(!base||!trial||!Number.isFinite(base.served)||!Number.isFinite(trial.served)||!Number.isFinite(trial.direct)||base.served<=0||trial.served<0||trial.direct<0||trial.direct>trial.served+1e-6)throw Error('Brak wiarygodnego przypisania bazowego');
   if(base.weightedId!==trial.weightedId||!base.weightedId)throw Error('Popyt zmienił się podczas porównania');
@@ -135,5 +151,5 @@
   return {ok:fraction<=loss+1e-8,baseServed:base.served,served:trial.served,lost,fraction,
    directShare:trial.served>0?trial.direct/trial.served:0,weightedId:base.weightedId};
  }
- return {settings,join,candidates,verifyQuality,profile,estimateService,combinedProfile,recoveryOrder};
+ return {settings,join,candidates,verifyQuality,profile,estimateService,combinedProfile,recoveryOrder,directionalRoutes};
 });

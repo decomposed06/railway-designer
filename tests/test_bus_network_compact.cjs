@@ -54,3 +54,20 @@ test('przywracanie linii premiuje rzeczywiście nieobsłużoną relację',()=>{
  const order=m.recoveryOrder([a,b],[{a:[0,0],b:[0,1],n:100,reason:'origin'}],k);
  assert.equal(order[0],b);
 });
+
+test('historyczny brak kierunku nie blokuje porównania, ale nie jest dopuszczalny w nowym projekcie',()=>{
+ const variant={path:[[0,0],[0,1]]};
+ const a={name:'1',directionVariants:[variant,variant]},
+       b={name:'61',directionVariants:[variant,null]},
+       c={name:'3',oneWay:true,directionVariants:[variant]};
+ const all=[a,b,c],get=l=>l.directionVariants;
+ const reference=m.directionalRoutes(all,get,'reference');
+ assert.equal(reference.routes,all);
+ assert.deepEqual(reference.issues,['61']);
+ const working=m.directionalRoutes(all,get,'working');
+ assert.deepEqual(working.routes,[a,c]);
+ assert.deepEqual(working.issues,['61']);
+ assert.throws(()=>m.directionalRoutes(all,get),/61/);
+ assert.throws(()=>m.directionalRoutes([b],get,'working'),/Żadna linia/);
+ assert.deepEqual(b.directionVariants,[variant,null]);
+});

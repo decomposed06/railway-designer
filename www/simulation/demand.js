@@ -111,9 +111,14 @@ const generate=make('button','Zaproponuj sieć');async function nameNetworkStops
 let count=0;for(const [k,p] of missing){let place='',pd=5;for(const f of places){const d=dist(p,f.p);if(d<pd){pd=d;place=f.name}}let street='',sd=.12;const [x,y]=bucket(p);for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(const f of bins.get((x+dx)+','+(y+dy))||[]){const ax=(f.a[0]-p[0])*111,ay=(f.a[1]-p[1])*70,bx=(f.b[0]-f.a[0])*111,by=(f.b[1]-f.a[1])*70,t=Math.max(0,Math.min(1,-(ax*bx+ay*by)/Math.max(1e-12,bx*bx+by*by))),d=Math.hypot(ax+t*bx,ay+t*by);if(d<sd){sd=d;street=f.name}}const name=[place,street].filter(Boolean).join(' – ');if(name){names.set(k,name);count++}}
 
 for(const l of targets){l.directionStopNames={...l.directionStopNames};for(const p of positions(l)){const k=stopKey(p);if(names.has(k))l.directionStopNames[k]=names.get(k)}l.stopNames={...l.stopNames};for(const i of lineStops(l)){const name=names.get(stopKey(l.path[i]));if(name&&!l.stopNames[i])l.stopNames[i]=name}}return count;}
-async function planDirectionalGeometry(routes){
+async function planDirectionalGeometry(routes,{reference=false}={}){
  directionGraph??=demandRoadGraph(await cachedNetworkFeatures(),true,true);synchronizeStops(routes);let failed=0;
- for(let j=0;j<routes.length;j++){const l=routes[j];if(l.manualDirections){const saved=currentDirections(l);if(saved?.length===(l.circular||l.oneWay?1:2)&&saved.every(Boolean))continue;throw Error('Niepełny zapis ręcznej trasy linii '+l.name+' – automatyczne nadpisanie zablokowane');}const indices=lineStops(l),points=indices.map(i=>l.path[i]);const variants=[];for(const seq of (l.circular||l.oneWay?[points]:[points,[...points].reverse()])){const path=[],stopKm=[0],stopPositions=[];let km=0,valid=true;for(let i=1;i<seq.length;i++){if(stopKey(seq[i-1])===stopKey(seq[i])){stopKm.push(km);stopPositions.push(stopPositions.at(-1)||seq[i]);continue;}const r=directionGraph.route(seq[i-1],seq[i]);if(!r?.path?.length||(path.length&&dist(path.at(-1),r.path[0])>.001)){valid=false;break}if(!path.length)stopPositions.push(r.path[0]);path.push(...(path.length?r.path.slice(1):r.path));km+=r.km;stopKm.push(km);stopPositions.push(r.path.at(-1))}variants.push(valid&&path.length>1?{path,km,stopKm,stops:seq,stopPositions}:null)}l.directionVariants=variants;l.directionSource=JSON.stringify(l.path);if(variants.some(v=>!v))failed++;if(j%5===0)await netStage('Wyznaczanie kierunków jazdy: '+(j+1)+' / '+routes.length);}
+ for(let j=0;j<routes.length;j++){const l=routes[j],saved=currentDirections(l),expected=l.circular||l.oneWay?1:2;
+ // A historical comparison uses the saved geometry where available, including
+ // the old assignment fallback for incomplete directions. Do not repair or
+ // overwrite a manually edited route merely to compute the reference.
+ if(reference&&saved?.length===expected){if(!saved.every(Boolean))failed++;continue}
+ if(l.manualDirections){if(saved?.length===expected&&saved.every(Boolean))continue;if(reference){failed++;continue}throw Error('Niepełny zapis ręcznej trasy linii '+l.name+' – automatyczne nadpisanie zablokowane');}const indices=lineStops(l),points=indices.map(i=>l.path[i]);const variants=[];for(const seq of (l.circular||l.oneWay?[points]:[points,[...points].reverse()])){const path=[],stopKm=[0],stopPositions=[];let km=0,valid=true;for(let i=1;i<seq.length;i++){if(stopKey(seq[i-1])===stopKey(seq[i])){stopKm.push(km);stopPositions.push(stopPositions.at(-1)||seq[i]);continue;}const r=directionGraph.route(seq[i-1],seq[i]);if(!r?.path?.length||(path.length&&dist(path.at(-1),r.path[0])>.001)){valid=false;break}if(!path.length)stopPositions.push(r.path[0]);path.push(...(path.length?r.path.slice(1):r.path));km+=r.km;stopKm.push(km);stopPositions.push(r.path.at(-1))}variants.push(valid&&path.length>1?{path,km,stopKm,stops:seq,stopPositions}:null)}l.directionVariants=variants;l.directionSource=JSON.stringify(l.path);if(variants.some(v=>!v))failed++;if(j%5===0)await netStage('Wyznaczanie kierunków jazdy: '+(j+1)+' / '+routes.length);}
  return failed;
 }
 function currentDirections(l){return l.directionSource===JSON.stringify(l.path)&&Array.isArray(l.directionVariants)?l.directionVariants:null;}
@@ -1152,15 +1157,20 @@ function generationGeometry(l){
  const {loads,diag,directionResults,stopCounts,servicePlan,hourly,peak,dailyBoardings,buses,noiseConsolidation,...geometry}=l;
  return {...structuredClone(geometry),interval:30,vehicleType:l.vehicleType||'solo'};
 }
-async function compactBaseline(routes,description){
+async function compactBaseline(routes,description,policy='strict'){
  const draft=routes.map(generationGeometry);
- const failed=await planDirectionalGeometry(draft);
- if(failed)throw Error(description+': brak pełnych kierunków dla '+failed+' linii');
- await frequencyPlan(draft,description+' · ',true);
- return {routes:draft,stats:{...frequencyPlan.stats,weightedId:frequencyPlan.demandAudit.weightedId}};
+ await planDirectionalGeometry(draft,{reference:policy==='reference'});
+ let checked;try{checked=networkCompactModel.directionalRoutes(draft,currentDirections,policy)}
+ catch(e){throw Error(description+': '+e.message)}
+ if(checked.issues.length){
+  const msg=description+' · '+(policy==='reference'?'przypisanie historyczne z przybliżonym przebiegiem':'pominięte nielegalne kandydatury')+': '+checked.issues.join(', ');
+  console.warn(msg);await netStage(msg);
+ }
+ await frequencyPlan(checked.routes,description+' · ',true);
+ return {routes:checked.routes,issues:checked.issues,stats:{...frequencyPlan.stats,weightedId:frequencyPlan.demandAudit.weightedId,directionIssues:checked.issues}};
 }
 async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss){
- const baseline=await compactBaseline(working,'Sieć robocza – wspólny takt 30 min');
+ const baseline=await compactBaseline(working,'Sieć robocza – wspólny takt 30 min','working');
  const occupied=Number(occupancy.value)/100;
  const original=baseline.routes.map(l=>({...l,stops:lineStops(l).slice()}));
  await netStage('MILP · budowa linii przelotowych z oszacowaniem taboru i częstotliwości');
@@ -1199,7 +1209,7 @@ async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss
  const selectedMerged=plan.selected.filter(i=>i>=original.length).length,chosenService=plan.selected.map(i=>candidates[i].service).filter(Boolean);
  const estimate=chosenService.reduce((n,x)=>({buses:n.buses+x.buses,km:n.km+x.vehicleKm}),{buses:0,km:0});
  const selected=new Set(plan.selected),fallbacks=original.flatMap((l,i)=>selected.has(i)?[]:[{l:planning[i].l,cells:planning[i].cells,boarding:l.dailyBoardings}]);
- return {routes:chosen,fallbacks,baseline:baseline.stats,report:{...plan,method:'milp',compact:true,workingLines:working.length,mergedCandidates:merged.routes.length,selectedMerged,protectedPlaces:names,uncoveredPlaces:protectedPlaces.uncovered,approximatePlaces:protectedPlaces.approximate,minimumPlanningServed:model.input.minServed,estimatedService:estimate,unestimatedRoutes:chosen.length-chosenService.length,lossLimit:loss}};
+ return {routes:chosen,fallbacks,baseline:baseline.stats,report:{...plan,method:'milp',compact:true,workingLines:working.length,workingExcludedDirections:baseline.issues,mergedCandidates:merged.routes.length,selectedMerged,protectedPlaces:names,uncoveredPlaces:protectedPlaces.uncovered,approximatePlaces:protectedPlaces.approximate,minimumPlanningServed:model.input.minServed,estimatedService:estimate,unestimatedRoutes:chosen.length-chosenService.length,lossLimit:loss}};
 }
 
 const netProgress=document.createElement('progress'),netProgressText=document.createElement('div');netProgress.style.width='100%';netProgress.hidden=netProgressText.hidden=true;const netOutcome=document.createElement('p');netOutcome.hidden=true;progressDock.append(netProgressText,netProgress,netOutcome);const netStage=async(label,n,total)=>{netProgress.hidden=netProgressText.hidden=false;netProgressText.textContent=label+(total?' — '+n+' / '+total+' ('+Math.round(100*n/total)+'%)':'');if(total){netProgress.max=total;netProgress.value=n}else netProgress.removeAttribute('value');await new Promise(r=>setTimeout(r,20))};
@@ -1259,7 +1269,7 @@ const total=od.reduce((n,f)=>n+f.n,0);let direct=0,generatorSelection={method:'g
 function generatorSummary(){
  if(generatorSelection.method==='milp'){
   const g=generatorSelection;
-  if(g.compact)return 'MILP zintegrowany: '+g.workingLines+' linii roboczych → '+g.selected.length+' wybranych tras (+ '+g.connectors+' łączników), '+g.selectedMerged+' linii scalonych z '+g.mergedCandidates+' wariantów; '+g.protectedPlaces.length+' chronionych miejsc; '+(g.optimal?'optimum modelu planowania':'rozwiązanie dopuszczalne')+(g.restored?'; przywrócono '+g.restored+' linii po przypisaniu':'')+(g.quality?'; podróże: '+Math.round(g.quality.baseServed)+' → '+Math.round(g.quality.served)+'; bezpośrednio '+(100*g.quality.directShare).toFixed(1)+'%':'');
+  if(g.compact)return 'MILP zintegrowany: '+g.workingLines+' linii roboczych → '+g.selected.length+' wybranych tras (+ '+g.connectors+' łączników), '+g.selectedMerged+' linii scalonych z '+g.mergedCandidates+' wariantów; '+g.protectedPlaces.length+' chronionych miejsc; '+(g.optimal?'optimum modelu planowania':'rozwiązanie dopuszczalne')+(g.referenceIncompleteDirections?.length?'; baza z przybliżeniem kierunków: '+g.referenceIncompleteDirections.join(', '):'')+(g.workingExcludedDirections?.length?'; odrzucone niepełne kandydatury: '+g.workingExcludedDirections.join(', '):'')+(g.restored?'; przywrócono '+g.restored+' linii po przypisaniu':'')+(g.quality?'; podróże: '+Math.round(g.quality.baseServed)+' → '+Math.round(g.quality.served)+'; bezpośrednio '+(100*g.quality.directShare).toFixed(1)+'%':'');
   return 'Wybór tras MILP: '+g.selected.length+'/'+g.candidates+' kandydatów ('+(g.optimal?'optimum w tolerancji':'rozwiązanie dopuszczalne')+'), potencjał w modelu planowania: '+Math.round(g.direct)+' bezpośrednio, '+Math.round(g.transfer)+' z jedną przesiadką; modelowane '+Math.round(g.modeledDemand)+'/'+Math.round(g.total)+' podróży; pominięte przez limit: '+Math.round(g.omittedDemand)+'; łączniki: '+g.connectors+'; przedłużone dowozy: '+(g.feederExtensions||0);
  }
  return 'Wybór tras: generator zachłanny'+(generatorSelection.reason?' (MILP pominięto: '+generatorSelection.reason+')':'')+'; przedłużone dowozy: '+(generatorSelection.feederExtensions||0);
@@ -1376,10 +1386,10 @@ await netStage('Sprawdzanie pokrycia mieszkańców…');const coveredHomes=new S
 if(!next.length)throw Error('Nie udało się utworzyć żadnej linii; sprawdź zakres długości i graf drogowy');const before=latestReport||networkReport(lines);await netStage('Zapisywanie projektu tras przed przypisaniem pasażerów…');await netStage('Optymalizacja rozmieszczenia przystanków…');const optimizedStops=await thinNetworkStops(next,.35);next.splice(0,next.length,...optimizedStops.draft);await connectGeneratedNetwork(next,lo,hi);synchronizeStops(next);for(const v of settlements){if(settlementCovered(v))continue;await feeder(v.p,v.n,'peripheral');synchronizeStops(next)}const missingSettlements=settlements.filter(v=>!settlementCovered(v)).map(v=>v.name);if(missingSettlements.length)console.warn('Nieobsłużone miejscowości:',missingSettlements);await connectGeneratedNetwork(next,lo,hi);await ensureMajorJobs();await connectGeneratedNetwork(next,lo,hi);
 if(compact){
  const oldMissing=new Set(missingWorkplaces),oldSettlements=new Set(settlements.filter(v=>!settlementCovered(v)).map(v=>v.name));
- if(originalProject.length){const prior=await compactBaseline(originalProject,'Aktualna sieć – wspólny takt 30 min');qualityBaseline=prior.stats}
+ if(originalProject.length){const prior=await compactBaseline(originalProject,'Aktualna sieć – wspólny takt 30 min','reference');qualityBaseline=prior.stats}
  const selection=await chooseCompactNetwork(next,od,points,reach,poiData.features,mid,hi,compactSettings.loss);
  qualityBaseline??=selection.baseline;
- const seed=selection.routes.length;next.splice(0,next.length,...selection.routes);generatorSelection=selection.report;
+ const seed=selection.routes.length;next.splice(0,next.length,...selection.routes);generatorSelection=selection.report;generatorSelection.referenceIncompleteDirections=originalProject.length?(qualityBaseline.directionIssues||[]):[];
  await connectGeneratedNetwork(next,lo,hi);generatorSelection.connectors=next.length-seed;
  synchronizeStops(next);
  const droppedSettlements=settlements.filter(v=>!oldSettlements.has(v.name)&&!settlementCovered(v));

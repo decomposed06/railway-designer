@@ -96,3 +96,9 @@ wszystkich możliwych tras. Raport pokazuje liczbę wariantów, scalenia,
 przywrócone linie, chronione miejsca, szacowaną i rzeczywistą pracę
 przewozową oraz udział podróży bezpośrednich. Testy: dodatkowo
 `node --test tests/test_bus_network_compact.cjs`.
+
+Porównanie historyczne zachowuje zapisane przebiegi projektu odniesienia.
+Jeżeli istniejąca linia ma niepełne kierunki, używa dotychczasowego
+przybliżenia przypisania i raportuje numer linii; nie blokuje to generowania
+i nie zmienia zapisanej sieci. Niepełne linie robocze są pomijane w puli
+kandydatów, a nowy projekt nadal wymaga pełnych legalnych kierunków.
