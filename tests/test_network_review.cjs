@@ -39,7 +39,7 @@ test('frequency review retains existing behavior',async()=>{
 test('generation and slimming use explicit in-page review before the server write',()=>{
  const s=readFileSync(require.resolve('../www/simulation/demand.js'),'utf8');
  assert.doesNotMatch(s,/confirm\((?:summary|msg)\+/);
- assert.match(s,/await reviewNetworkVariant\(\{title:'Nowa sieć gotowa do zapisu'[\s\S]*?downloadNetworkVariant\(lawful\.routes[\s\S]*?throw milpPlanReview\.cancelled\(\);[\s\S]*?if\(lines!==originalProject\)[\s\S]*?persistNetwork\(lawful\.routes\)/);
+ assert.match(s,/await reviewNetworkVariant\(\{title:compare\?'Sprawdź koszty i pokrycie przed zapisem':'Nowa sieć gotowa do zapisu'[\s\S]*?downloadNetworkVariant\(lawful\.routes[\s\S]*?throw milpPlanReview\.cancelled\(\);[\s\S]*?if\(lines!==originalProject\)[\s\S]*?persistNetwork\(lawful\.routes\)/);
  assert.match(s,/await reviewNetworkVariant\(\{title:'Odchudzona sieć gotowa do zapisu'[\s\S]*?persistNetwork\(trial\)/);
  assert.match(s,/pendingNetworkSaves\|\|serverFailed\|\|pendingNetworkReview/);
 });

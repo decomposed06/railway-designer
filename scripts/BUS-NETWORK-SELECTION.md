@@ -124,3 +124,35 @@ generator nie przerywa automatycznie po pierwszej takiej utracie:
   Nieodzyskane dojścia pozostają widocznym ostrzeżeniem w potwierdzeniu
   zapisu, ale nadal obowiązują kontrole potoków, pojemności i legalności
   tras. Bez akceptacji poprzedni projekt pozostaje bez zmian.
+
+### Coverage-first compact generation
+
+The integrated candidate pool also includes complete, non-manual geometries
+from the current project. Its baseline demand is still the freshly generated
+working network, not the union of working and reference assignments. Short
+low-ridership feeders can contribute branch alternatives: extend a nearby
+line terminal along legal road edges through its exclusive stops, preserving
+the original route and stop order. A merge is priced with a single vehicle
+type and two regular service bands, including the load from the feeder.
+The candidate cost uses estimated peak fleet and daily vehicle-kilometres
+rather than an additional arbitrary penalty for short lines.
+
+Residential planning cells already reached by working/reference candidates
+receive coverage constraints alongside workplaces and settlements. Equal
+choice sets are deduplicated; if the coverage constraint budget is reached,
+a reference candidate is required rather than silently dropping a cell.
+This planning constraint uses geographic reach; the final review separately
+computes real walking-network accessibility, using elevation when available,
+to stops with at least one actual directional course. It compares total
+covered residents, access attractiveness, gained/lost coverage and major
+workplaces, plus buses, daily vehicle-km and unserved journeys.
+
+After the first successful frequency solve, a single additional batch may
+absorb short feeders or remove unused duplicated stop sequences. A new
+assignment and capacity MILP must prove that fleet/km do not increase, cost
+decreases, previously active stops remain served, and base ridership and
+access do not deteriorate (0.5-trip numeric tolerance). On failure retain
+the first valid draft. The review remains explicit; the project is not
+overwritten while generating or on rejection. These tests are heuristic
+candidate generation plus exact checks of the chosen variants, not a proof
+of the globally cheapest or geographically maximal bus network.

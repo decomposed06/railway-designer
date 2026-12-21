@@ -95,3 +95,54 @@ test('dociągnięcie do zakładu zwiększa potok i koszt całej linii, odrzuca b
  assert.equal(m.extensionService(12,15,h(400),h(150),.75),null);
  assert.equal(m.extensionService(12,15,null,work,.75),null);
 });
+
+test('dwa okresy, dozwolony tabor i brak dwugodzinnego taktu w pojedynczej godzinie',()=>{
+ const demand=h(0);demand[6]=100;demand[7]=180;demand[9]=5;demand[11]=6;
+ const plan=m.estimateService(20,demand,.75);
+ assert.ok(plan);
+ assert.ok(plan.intervals[6]===plan.intervals[9]&&plan.intervals[9]===plan.intervals[11]);
+ assert.ok(plan.intervals[9]<=60);
+ assert.ok(plan.intervals[7]<=plan.intervals[9]);
+ assert.ok(plan.type!=='articulated'||Math.min(...plan.intervals.filter(Boolean))<=30);
+ assert.equal(plan.vehicleKm,40*plan.intervals.reduce((n,t)=>n+(t?60/t:0),0));
+});
+
+test('krótki dowóz odnogi: przedłużenie pobliskiej linii obsługuje oba unikalne przystanki',async()=>{
+ const a={...route([[0,0],[0,2],[0,4]],7,25),stops:[0,1,2],dailyBoardings:1200,service:{cost:12},name:'through'};
+ const b={...route([[0,2],[1,4],[2,4]],3,5),stops:[0,1,2],dailyBoardings:150,service:{cost:6},name:'feeder'};
+ const opts={distance:(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]),pointKey:k,
+  route:async(a,b)=>({path:[a,b],km:Math.hypot(a[0]-b[0],a[1]-b[1])}),preferredKm:9,maxKm:12};
+ const original=JSON.stringify([a,b]);
+ const candidates=await m.branchCandidates([a,b],opts);
+ const branch=candidates.find(v=>v.parts.join(',')==='0,1');
+ assert.ok(branch);
+ assert.deepEqual(branch.stops.map(i=>branch.path[i]),[[0,0],[0,2],[0,4],[1,4],[2,4]]);
+ assert.equal(branch.hourlyProfile[7],30);
+ assert.ok(branch.service);
+ assert.equal(JSON.stringify([a,b]),original);
+ const blocked=await m.branchCandidates([{...a,hourlyProfile:h(535)},b],opts);
+ // 540 is feasible with the largest bus; 541 is not.
+ assert.ok(blocked.length);
+ assert.equal((await m.branchCandidates([{...a,hourlyProfile:h(536)},b],opts)).length,0);
+ assert.equal((await m.branchCandidates([a,b],{...opts,route:async()=>null})).length,0);
+});
+
+test('ochrona mieszkańców nie gubi żadnego wcześniej pokrytego pola przy ograniczeniu modelu',()=>{
+ const lines=[{cells:new Set(['a','b'])},{cells:new Set(['a','c'])},{cells:new Set(['b','d'])}];
+ const population=new Map([['a',10],['b',20],['c',30],['d',40]]);
+ for(const limits of [{},{maxGroups:0,maxRefs:0},{maxGroups:1,maxRefs:2}]){
+  const r=m.coverageGroups(lines,population,2,limits);
+  assert.equal(r.residents,60);assert.equal(r.cells,3);
+  for(let mask=0;mask<8;mask++){
+   const selected=lines.filter((_,i)=>mask&(1<<i));
+   if(r.groups.every(g=>g.some(i=>mask&(1<<i))))for(const k of ['a','b','c'])assert.ok(selected.some(l=>l.cells.has(k)));
+  }
+ }
+});
+
+test('duplikat bez kursów wymaga zachowania uporządkowanych przystanków w obu kierunkach',()=>{
+ const outer=[['a','b','c','d'],['d','c','b','a']];
+ assert.equal(m.containsStops(outer,[['b','c','d'],['d','c','b']]),true);
+ assert.equal(m.containsStops(outer,[['b','z','d'],['d','b']]),false);
+ assert.equal(m.containsStops([outer[0]],[['b','c','d'],['d','c','b']]),false);
+});

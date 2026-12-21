@@ -63,7 +63,7 @@
    refs+=direct.length+ids.length;modeledDemand+=f.n;
   }
   const rate=Math.max(1,total*(compact?.00065:.001))*Math.max(.000001,costWeight)/Math.max(1,preferredKm);
-  const cost=l=>compact&&Number.isFinite(l.serviceCost)?l.serviceCost+Math.max(0,fixedKm)+Math.max(0,5-l.km)*2:l.km+Math.max(0,fixedKm);
+  const cost=l=>compact&&Number.isFinite(l.serviceCost)?l.serviceCost+Math.max(0,fixedKm):l.km+Math.max(0,fixedKm);
   const requiredGroups=[...new Map(required.map(g=>{const ids=[...new Set(g)].sort((a,b)=>a-b);if(!ids.length||ids.some(i=>!Number.isInteger(i)||i<0||i>=candidates.length))throw Error('Nieprawidłowa grupa ochrony miejsca');return [ids.join(','),ids]})).values()];
   if(requiredGroups.length>5000||requiredGroups.reduce((n,g)=>n+g.length,0)>500000)throw Error('Zbyt duży model ochrony dostępności');
   const input={mode:'network-selection',costs:candidates.map(l=>Math.max(.000001,cost(l)*rate)),pairs,coverage,required:requiredGroups,
