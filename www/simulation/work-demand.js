@@ -2,7 +2,7 @@
    share determined by residence (not residential density at the factory). */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.workDemandModel=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const VERSION=4;
+ const VERSION=5;
  // A modal-share parameter, not a change to the generation of raw school trips.
  const DEFAULT_SCHOOL_SHARE_FACTOR=2;
  function schoolShareFactor(value){const n=Number(value);return Number.isFinite(n)&&n>=1.1&&n<=5?n:DEFAULT_SCHOOL_SHARE_FACTOR}

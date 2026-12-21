@@ -1,0 +1,133 @@
+/* GUS/SIO intermunicipal school OD quotas. Manual assignments have precedence. */
+(function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.gusSchoolModel=api})(typeof globalThis==='object'?globalThis:this,function(){
+ 'use strict';
+ const types=['primary','secondary'],code=x=>/^\d{6}[123]$/.test(String(x))?String(x):null,key=(t,a,b)=>[t,a,b].join('|');
+ function valid(d){return d?.version===1&&(!d.schools||Array.isArray(d.schools)&&d.schools.every(r=>typeof r.id==='string'&&code(r.municipality)&&types.includes(r.kind)&&typeof r.name==='string'&&Number.isSafeInteger(r.students)&&r.students>=0))&&/^\d{4}\/\d{4}$/.test(d.schoolYear)&&types.every(t=>Array.isArray(d.flows?.[t])&&d.flows[t].length&&d.flows[t].every(v=>Array.isArray(v)&&v.length===3&&code(v[0])&&code(v[1])&&v[0]!==v[1]&&Number.isSafeInteger(v[2])&&v[2]>=3))}
+ function schoolType(t,override,infer){
+  if(t.rspoIds?.length)return t.schoolType;
+  if(['primary','primary1','primary2','primary3'].includes(override))return 'primary';
+  if(['secondary','secondaryAdult','secondaryMix'].includes(override))return 'secondary';
+  if(override==='student')return 'student';
+  if(t.schoolType==='primary'||t.schoolType==='secondary')return t.schoolType;
+  return infer(t.name);
+ }
+ // The register has addresses and RSPO but no coordinates. Match to existing
+ // geocoded school generators only; doubtful matches are not silently placed.
+ const norm=s=>String(s||'').toLowerCase().replace(/ł/g,'l').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+ const roman={i:'1',ii:'2',iii:'3',iv:'4',v:'5',vi:'6',vii:'7',viii:'8',ix:'9',x:'10',xi:'11',xii:'12'};
+ function numberKey(name){
+  let n=norm(name).replace(/\b(?:psp|sp)\b/g,'szkola podstawowa').replace(/\blo\b/g,'liceum ogolnoksztalcace');
+  n=n.replace(/\b(i{1,3}|iv|v|vi{1,3}|ix|x|xi|xii) (liceum)\b/g,(_,r,t)=>t+' nr '+roman[r]);
+  const match=n.match(/(szkola podstawowa|liceum|technikum|branzowa szkola)[^0-9]*?(?:nr )?(\d+)\b/);
+  if(!match)return null;return match[1]+'|'+match[2]+'|'+(/specjaln/.test(n)?'special':'regular');
+ }
+ function sameAddress(t,r){
+  const street=norm(t.street).replace(/^(ul|al|pl) /,''),house=norm(t.house);
+  return street&&house&&street===norm(r.street).replace(/^(ul|al|pl) /,'')&&house===norm(r.house);
+ }
+ function matchRegister({schools,registry,locate,typeOf,distance}){
+  const groups=new Map(),claimed=new Map(),unmatched=[],duplicate=new Set(),matched=[];
+  const territories=new Set(schools.map(t=>code(locate(t.p))).filter(Boolean));
+  for(const t of schools){const k=code(locate(t.p));if(!groups.has(k))groups.set(k,[]);groups.get(k).push(t)}
+  for(const r of registry){
+   if(!territories.has(r.municipality))continue;
+   const candidate=[];
+   for(const t of groups.get(r.municipality)||[]){
+    const a=norm(t.name),b=norm(r.name),parent=norm(r.parentName),ak=numberKey(a),bk=numberKey(b),kind=typeOf(t);
+    let score=0;
+    if(t.rspo&&String(t.rspo)===r.id)score=100;
+    else if(a&&a===b)score=95;
+    else if(a&&parent&&a===parent)score=90;
+    else if(ak&&ak===bk)score=80;
+    else if(sameAddress(t,r)&&(kind===r.kind||kind==='unknown'))score=75;
+    else if(a.length>=15&&(b.includes(a)||a.includes(b))&&kind===r.kind)score=70;
+    else if(parent&&a.length>=18&&(parent.includes(a)||a.includes(parent)))score=70;
+    if(score)candidate.push({t,score});
+   }
+   candidate.sort((a,b)=>b.score-a.score||String(a.t.id).localeCompare(String(b.t.id)));
+   if(!candidate.length){unmatched.push({...r,reason:'brak dopasowania'});continue}
+   const [first,second]=candidate;
+   if(second&&first.score===second.score&&distance(first.t.p,second.t.p)>.12){unmatched.push({...r,reason:'niejednoznaczne dopasowanie'});continue}
+   if(!claimed.has(first.t))claimed.set(first.t,[]);claimed.get(first.t).push(r);
+   for(const c of candidate.slice(1))if(c.score===first.score&&distance(c.t.p,first.t.p)<=.12&&!(c.t.studentOrigins||[]).length&&c.t.capacity===undefined)duplicate.add(c.t);
+  }
+  const result=[];
+  for(const t of schools){
+   let records=claimed.get(t);
+   if(records?.length>1&&new Set(records.map(r=>norm(r.street)).filter(Boolean)).size>1){
+    const address=records.filter(r=>sameAddress(t,r)),direct=records.filter(r=>norm(t.name)===norm(r.name)||String(t.rspo||'')===r.id||numberKey(t.name)&&numberKey(t.name)===numberKey(r.name));
+    const keep=address.length?address:direct;
+    for(const r of records)if(!keep.includes(r))unmatched.push({...r,reason:'zespół w kilku lokalizacjach'});
+    records=keep;
+   }
+   if(!records?.length){if(!duplicate.has(t))result.push(t);continue}
+   const byType=new Map();for(const r of records){if(!byType.has(r.kind))byType.set(r.kind,[]);byType.get(r.kind).push(r)}
+   if(byType.size>1&&(t.studentOrigins||[]).length){for(const r of records)unmatched.push({...r,reason:'zespół mieszany z ręcznym rejonem'});result.push(t);continue}
+   const entries=[...byType].sort((a,b)=>(b[0]===typeOf(t))-(a[0]===typeOf(t)));
+   entries.forEach(([kind,rs],i)=>{
+    const total=rs.reduce((s,r)=>s+r.students,0);
+    const newTarget={...t,id:i?t.id+'#SIO-'+kind:t.id,name:i?t.name+' – '+(kind==='primary'?'podstawowa':'ponadpodstawowa'):t.name,schoolType:kind,rspoIds:rs.map(r=>r.id),registryStudents:total,n:total,weight:total,capacity:total,...(i?{studentOrigins:[]}: {})};
+    result.push(newTarget);matched.push({id:newTarget.id,name:newTarget.name,kind,students:total,rspoIds:newTarget.rspoIds,previousCapacity:t.capacity??null});
+   });
+  }
+  return {schools:result,report:{matched,unmatched,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id)}};
+ }
+ async function assign({data,budget,schools,manual=[],locate,typeOf,distance,emit,stage=async()=>{},populationUnits={}}){
+  if(!valid(data))throw Error('Nieprawidłowa macierz uczniów GUS');
+  const homes=[...budget.keys()],hc=new Map(homes.map(h=>[h,code(locate(h.p))])),tc=new Map(schools.map(t=>[t,code(locate(t.p))])),tt=new Map(schools.map(t=>[t,typeOf(t)]));
+  const population=new Map(),homeGroups=new Map(),schoolGroups=new Map(),relations=new Map(),used=new Map(),initial=new Map(budget);
+  for(const h of homes){const a=hc.get(h);if(!a)continue;population.set(a,(population.get(a)||0)+h.n);if(!homeGroups.has(a))homeGroups.set(a,[]);homeGroups.get(a).push(h)}
+  for(const t of schools){const b=tc.get(t),kind=tt.get(t);if(!b)continue;const k=key(kind,'',b);if(!schoolGroups.has(k))schoolGroups.set(k,[]);schoolGroups.get(k).push(t)}
+  function relation(kind,a,b){const k=key(kind,a,b);if(!relations.has(k))relations.set(k,{kind,from:a,to:b,published:0,target:0,manual:0,automatic:0});return relations.get(k)}
+  function record(h,t,n,isManual){const kind=tt.get(t),a=hc.get(h),b=tc.get(t);if(!used.has(h))used.set(h,{primary:0,secondary:0});if(types.includes(kind))used.get(h)[kind]+=n;if(a&&b&&a!==b&&types.includes(kind)){const r=relation(kind,a,b);r[isManual?'manual':'automatic']+=n}}
+  for(const {h,t,n} of manual){initial.set(h,(initial.get(h)||0)+n);record(h,t,n,true)}
+  let externalOut=0,externalIn=0;
+  for(const kind of types)for(const [a,b,n] of data.flows[kind]){
+   const hasHome=homeGroups.has(a),hasSchoolRegion=homeGroups.has(b)||schools.some(t=>tc.get(t)===b);
+   if(!hasHome){if(hasSchoolRegion)externalIn+=n;continue}
+   if(!hasSchoolRegion){externalOut+=n;continue}
+   const r=relation(kind,a,b);r.published+=n;
+  }
+  for(const r of relations.values()){const pop=populationUnits[r.from]?.population;const factor=pop>0?Math.min(1,(population.get(r.from)||0)/pop):1;r.target=Math.round(r.published*factor)}
+  function available(t){return t.n>0?Math.max(0,t.capacity??Infinity):0}
+  function take(h,t,n){if(!n)return;budget.set(h,budget.get(h)-n);if(t.capacity!==undefined)t.capacity-=n;record(h,t,n,false);emit(h,t,n)}
+  function edges(H,T,limit){const e=[];for(const h of H)if(budget.get(h)>0)for(const t of T)if(available(t)>0){const d=distance(h.p,t.p);if(d<=limit)e.push({h,t,d})}return e.sort((a,b)=>a.d-b.d||String(a.t.id).localeCompare(String(b.t.id)))}
+  // Split scarce source budgets proportionally between published cross-gmina targets.
+  const sourcePlans=new Map();for(const r of relations.values())if(r.target>r.manual){if(!sourcePlans.has(r.from))sourcePlans.set(r.from,[]);sourcePlans.get(r.from).push(r)}
+  for(const [a,plans] of sourcePlans){
+   const cap=(homeGroups.get(a)||[]).reduce((s,h)=>s+budget.get(h),0),total=plans.reduce((s,r)=>s+r.target-r.manual,0);
+   const amounts=plans.map(r=>(r.target-r.manual)*Math.min(1,cap/Math.max(1,total)));
+   let remain=Math.min(total,cap)-amounts.reduce((s,n)=>s+Math.floor(n),0);
+   const order=amounts.map((n,i)=>[n%1,i]).sort((a,b)=>b[0]-a[0]);
+   plans.forEach((r,i)=>r.plan=Math.floor(amounts[i]));for(let i=0;i<remain;i++)plans[order[i][1]].plan++;
+  }
+  const todo=[...relations.values()].filter(r=>r.plan>0).sort((a,b)=>b.plan-a.plan||key(a.kind,a.from,a.to).localeCompare(key(b.kind,b.from,b.to)));
+  for(let i=0;i<todo.length;i++){
+   const r=todo[i];if(i%10===0)await stage('GUS – dojazdy uczniów między gminami',i,todo.length);
+   let left=r.plan;const H=homeGroups.get(r.from)||[],T=schoolGroups.get(key(r.kind,'',r.to))||[];
+   const e=edges(H,T,Infinity);
+   for(const fixed of [true,false])for(const {h,t} of e){if(!left)break;if((t.capacity!==undefined)!==fixed)continue;const n=Math.min(left,budget.get(h),available(t));take(h,t,n);left-=n}
+  }
+  // Estimate age cohorts only for residual local trips. Observed cross-gmina
+  // and manually declared pupils are allocated first, not forced into 2:1.
+  const localPrimary=new Map();
+  for(const h of homes){const cap=budget.get(h),u=used.get(h)||{primary:0,secondary:0};localPrimary.set(h,Math.min(cap,Math.max(0,Math.round((initial.get(h)||0)*2/3)-u.primary)))}
+  let localAssigned=0;
+  for(const [a,H] of homeGroups){
+   for(const kind of types){
+    const T=schoolGroups.get(key(kind,'',a))||[],e=edges(H,T,kind==='primary'?5:25);
+    for(const fixed of [true,false])for(const {h,t} of e){if((t.capacity!==undefined)!==fixed)continue;const p=localPrimary.get(h),n=Math.min(kind==='primary'?p:Math.max(0,budget.get(h)-p),budget.get(h),available(t));if(!n)continue;take(h,t,n);if(kind==='primary')localPrimary.set(h,p-n);localAssigned+=n}
+   }
+   const unknown=schools.filter(t=>tc.get(t)===a&&!types.includes(tt.get(t)));
+   const e=edges(H,unknown,5);
+   for(const fixed of [true,false])for(const {h,t} of e){if((t.capacity!==undefined)!==fixed)continue;const n=Math.min(budget.get(h),available(t));take(h,t,n);localAssigned+=n}
+  }
+  // If territorial lookup is missing, keep the old distance-based fallback
+  // but do not count these trips as calibrated.
+  const fallback=edges(homes.filter(h=>!hc.get(h)),schools,5);
+  for(const fixed of [true,false])for(const {h,t} of fallback){if((t.capacity!==undefined)!==fixed)continue;take(h,t,Math.min(budget.get(h),available(t)))}
+  const out=[...relations.values()].map(({plan,...r})=>({...r,assigned:r.manual+r.automatic,delta:r.manual+r.automatic-r.target}));
+  return {schoolYear:data.schoolYear,suppressionBelow:data.suppressionBelow,relations:out,externalOut,externalIn,localAssigned,unassigned:[...budget.values()].reduce((a,b)=>a+b,0),unknownSchools:schools.filter(t=>!types.includes(tt.get(t))).length};
+ }
+ return {valid,schoolType,assign,matchRegister};
+});
