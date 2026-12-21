@@ -109,7 +109,7 @@
  // Entries represent actual individual directions. A coordinate alone is
  // insufficient: a bus must share an adjacent road edge, not merely cross
  // the other route at an intersection. Manual directions/exclusions survive.
- function unify(entries,catalogue=new Map(),{shift=.18,keep=new Set(),dist=distance}={}){
+ function unify(entries,catalogue=new Map(),{shift=.35,minGap=.4,fallbackGap=.25,keep=new Set(),dist=distance,accessCells=null}={}){
   const locations=new Map(),chosen=entries.map(()=>new Set()),km=entries.map(e=>{const out=[0];for(let i=1;i<e.path.length;i++)out.push(out[i-1]+dist(e.path[i-1],e.path[i]));return out});
   const candidates=new Map(),compatible=(a,b)=>a.some(k=>b.includes(k));
   function candidate(k){let c=candidates.get(k);if(!c){c={k,seeds:[],real:[],pinned:[],refs:[]};candidates.set(k,c)}return c}
@@ -136,23 +136,62 @@
     const e=entries[r.j];return !e.locked&&(!e.excluded?.has(c.k)||r.i===0||r.i===e.path.length-1)&&sources.some(s=>s.j===r.j&&s.i===r.i||compatible(s.n,r.n));
    });
   }
-  const add=refs=>{for(const r of refs)chosen[r.j].add(r.i)};
-  // All real stops and terminal/protected/user-selected locked stops first.
-  for(const c of candidates.values())if(c.real.length||c.pinned.length){
-   const sources=[...c.real,...c.pinned];add(c.refs.filter(r=>sources.some(s=>s.j===r.j&&s.i===r.i||compatible(s.n,r.n))));
+  // OSM and mandatory anchors form the initial network. Synthetic seed
+  // positions are only candidates for genuinely uncovered access, never
+  // mandatory merely because an independently generated line used them.
+  const seenCells=new Map(),cells=c=>{
+   if(!accessCells)return [];
+   if(!seenCells.has(c.k)){const r=c.real[0]||c.pinned[0]||c.seeds[0];seenCells.set(c.k,r?[...new Set(accessCells(entries[r.j].path[r.i])||[])]:[])}
+   return seenCells.get(c.k);
+  };
+  const pending=entries.map(()=>new Set()),seedRefs=entries.map(()=>[]);
+  for(const c of candidates.values())for(const r of c.seeds){
+   if(accessCells)for(const k of cells(c))pending[r.j].add(k);
+   else seedRefs[r.j].push(r);
   }
-  const candidatesByPriority=[...candidates.values()].sort((a,b)=>b.refs.length-a.refs.length||b.seeds.length-a.seeds.length||a.k.localeCompare(b.k));
-  function covered(ref){return [...chosen[ref.j]].some(i=>Math.abs(km[ref.j][ref.i]-km[ref.j][i])<=shift+1e-8)}
-  for(const c of candidatesByPriority){
-   // A synthetic stop disappears only if every route that previously
-   // needed it has a nearby stop along its own route.
-   const needy=c.seeds.filter(r=>!covered(r));
-   if(needy.length)add(c.refs.filter(r=>needy.some(s=>s.j===r.j&&s.i===r.i||compatible(s.n,r.n))));
+  const cover=(r,c)=>{
+   if(accessCells){for(const k of cells(c))pending[r.j].delete(k)}
+   else for(const seed of seedRefs[r.j])if(Math.abs(km[r.j][seed.i]-km[r.j][r.i])<=shift+1e-8)seed.covered=true;
+  };
+  const add=(refs,c)=>{for(const r of refs){chosen[r.j].add(r.i);cover(r,c)}};
+  const sourceRefs=(c,sources)=>c.refs.filter(r=>sources.some(s=>s.j===r.j&&s.i===r.i||compatible(s.n,r.n)));
+  const realChosen=entries.map(()=>new Map());
+  // Terminals, protected access points and explicitly edited directions
+  // are exceptions to spacing. They must survive regardless of density.
+  for(const c of candidates.values())if(c.pinned.length)add(sourceRefs(c,c.pinned),c);
+  const normName=name=>String(name||'').toLowerCase().replace(/\bul\.?\s*/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const actual=[...candidates.values()].filter(c=>c.real.length).sort((a,b)=>b.real.length-a.real.length||b.refs.length-a.refs.length||a.k.localeCompare(b.k));
+  let duplicateOSM=0;
+  for(const c of actual){
+   const refs=sourceRefs(c,c.real),name=normName(catalogue.get(c.k)?.name);
+   // Near-identical platform/stop_position pairs on the same road should
+   // not both become stops. Distinct carriageways are not merged.
+   const duplicate=refs.length&&refs.every(r=>[...realChosen[r.j]].some(([i,n])=>{
+    const d=Math.abs(km[r.j][r.i]-km[r.j][i]);return d<=.035+1e-8||(name&&name===n&&d<=.10+1e-8);
+   }));
+   if(duplicate&&!c.pinned.length){duplicateOSM++;continue}
+   add(refs,c);for(const r of refs)realChosen[r.j].set(r.i,name);
   }
+  function gain(c){
+   if(accessCells){let n=0;for(const r of c.refs)for(const k of cells(c))if(pending[r.j].has(k))n++;return n}
+   let n=0;for(const r of c.refs)for(const seed of seedRefs[r.j])if(!seed.covered&&Math.abs(km[r.j][seed.i]-km[r.j][r.i])<=shift+1e-8)n++;return n;
+  }
+  const fits=(c,gap)=>c.refs.every(r=>[...chosen[r.j]].every(i=>i===r.i||Math.abs(km[r.j][r.i]-km[r.j][i])>=gap-1e-8));
+  const synthetic=[...candidates.values()].filter(c=>c.seeds.length&&!c.real.length&&!c.pinned.length);
+  // A single shared position can cover many previously uncovered seed
+  // areas. Prefer it over stop lists independently accumulated per line.
+  const ordered=synthetic.map(c=>({c,n:gain(c)})).sort((a,b)=>b.n-a.n||b.c.refs.length-a.c.refs.length||b.c.seeds.length-a.c.seeds.length||a.c.k.localeCompare(b.c.k));
+  for(const {c} of ordered)if(gain(c)&&fits(c,minGap))add(c.refs,c);
+  for(const {c} of ordered)if(gain(c)&&fits(c,fallbackGap))add(c.refs,c);
+  // Without a demand map (for example manual editing) preserve the old
+  // seed-replacement guarantee; with demand data never add an unnecessary
+  // nearby synthetic stop. The uncovered line/cell pairs are diagnostic.
+  if(!accessCells)for(const {c} of ordered)if(gain(c))add(c.refs,c);
+  const uncoveredAccess=accessCells?pending.reduce((n,a)=>n+a.size,0):null;
   const result=chosen.map(s=>[...s].sort((a,b)=>a-b));let added=0,removed=0;
   entries.forEach((e,j)=>{const old=new Set(e.stops),next=new Set(result[j]);for(const i of next)if(!old.has(i))added++;for(const i of old)if(!next.has(i))removed++});
   const before=new Set(entries.flatMap(e=>e.stops.map(i=>stopKey(e.path[i])))),after=new Set(entries.flatMap((e,j)=>result[j].map(i=>stopKey(e.path[i]))));
-  return {stops:result,before:before.size,after:after.size,added,removed,existing:[...after].filter(k=>catalogue.has(k)).length};
+  return {stops:result,before:before.size,after:after.size,added,removed,existing:[...after].filter(k=>catalogue.has(k)).length,duplicateOSM,uncoveredAccess};
  }
  return {prepare,unify,realIndices,busStop,stopKey,distance,edgeKey};
 });

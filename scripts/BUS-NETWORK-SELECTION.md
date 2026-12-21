@@ -178,13 +178,21 @@ including when generating line endpoints. Nearby platform/stop-position
 duplicates on the same road are consolidated, not across parallel roads.
 The shared-stop planner uses actual road adjacency, not just geographic
 proximity or matching street names. Each retained stop is assigned to all
-automatic directions using its incident road edge. It may replace a synthetic
-stop only with a stop within 150 m along every affected route. Terminals,
-protected access stops and manual directions/exclusions are retained.
+automatic directions using its incident road edge. OSM stops are selected first; near-identical same-road platforms are
+deduplicated (35 m, or 100 m for identical normalized names). A synthetic
+point is only selected if a demand/residential planning cell is not
+reachable from the retained stops of a relevant direction. The default
+synthetic spacing is 400 m along the route, relaxed to 250 m for remaining
+access gaps. Shorter distances are permitted for terminals, protected
+workplace/settlement anchors, manual choices and actual OSM stops.
+Any remaining uncovered direction/cell pairs are diagnostic rather than
+silently creating a dense cluster. These catchments use the existing
+geographic planning model; the final assignment and workplace coverage
+checks use actual walking-network distances. Repeated protection checks
+replace outdated anchors instead of accumulating them.
 The working, candidate and selected network are normalized before their
 respective assignment/selection stages; persisted directional stop layouts
-are reused during normal frequency recalculation until the geometry or
-stop selection changes.
+are reused during normal frequency recalculation until the geometry, stop selection or policy version changes.
 
 There is no separate stop-unification command. Generation normalizes the
 working and selected networks automatically, and normal frequency

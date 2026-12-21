@@ -73,15 +73,57 @@ test('automatic recalculation of a loaded network normalizes saved directions wi
  const a=[50,16],b=[50,16.01],c=[50,16.02],path=[a,b,c];
  const routes=[{name:'existing',path,stops:[0,2],directionVariants:[{path,stops:[a,c],stopPositions:[a,c]},{path:[c,b,a],stops:[c,a],stopPositions:[c,a]}]}];
  const plan=new Function('cachedNetworkFeatures','directionGraph','busGraph','synchronizeStops','currentDirections','stopLayoutSignature','lineStops','stopKey','netStage','stopCatalogue','generationProtectedStops','sharedProtectedStops','normalizeDirectionalStopLayout','nameNetworkStops',code+'\nreturn planDirectionalGeometry;')(
-  async()=>features,{features,route(){throw Error('Nie wolno ponownie trasować istniejącej linii')}},null,()=>{},l=>l.directionVariants,l=>'shared-v1:'+l.stops.join(','),l=>l.stops,m.stopKey,async()=>{},()=>catalog,null,()=>new Set(),(r,c,k)=>{calls.push({r,c,k});return {before:2,after:3,existing:1,added:1,removed:0,stops:[[0,1,2]]}},async()=>{}
+  async()=>features,{features,route(){throw Error('Nie wolno ponownie trasować istniejącej linii')}},null,()=>{},l=>l.directionVariants,l=>'shared-v2:'+l.stops.join(','),l=>l.stops,m.stopKey,async()=>{},()=>catalog,null,()=>new Set(),(r,c,k)=>{calls.push({r,c,k});return {before:2,after:3,existing:1,added:1,removed:0,stops:[[0,1,2]]}},async()=>{}
  );
  const report={};
  assert.equal(await plan(routes,{shared:true,forceShared:true,sharedReport:report}),0);
  assert.equal(calls.length,1);assert.equal(calls[0].r,routes);assert.equal(report.after,3);
  assert.equal(await plan(routes,{reference:true}),0);assert.equal(calls.length,1);
- routes[0].sharedStopPlan='shared-v1:0,2';
+ routes[0].sharedStopPlan='shared-v2:0,2';
  assert.equal(await plan(routes,{shared:true,forceShared:true}),0);assert.equal(calls.length,2);
  assert.doesNotMatch(source,/unifyStopsButton|Ujednolić przystanki \(istniejące OSM\)/);
  assert.match(source,/async function balanceNetwork\(routes,\{review=true,shared=true,forceShared=false\}/);
  assert.match(source,/await balanceNetwork\(next,\{forceShared:true\}\);if\(!await persistNetwork\(next\)\)/);
+});
+
+
+test('OSM-first access policy does not propagate redundant synthetic seeds on a busy corridor',()=>{
+ const path=Array.from({length:31},(_,i)=>[50,16+i/700]); // about 100 m spacing
+ const catalog=new Map([5,15,25].map(i=>[k(path[i]),{p:path[i],name:'OSM '+i,neighbors:new Set([k(path[i-1]),k(path[i+1])])}]));
+ const entries=Array.from({length:13},(_,j)=>entry(path,[0,...Array.from({length:9},(_,i)=>1+(i*3+j)%29).sort((a,b)=>a-b),30]));
+ const index=p=>Math.round((p[1]-16)*700);
+ // Every relevant cell is reachable from a real stop or terminal.
+ const cells=p=>{const i=index(p);return [0,5,15,25,30].filter(j=>Math.abs(i-j)<=3).map(String)};
+ const result=m.unify(entries,catalog,{accessCells:cells});
+ assert.deepEqual(result.stops[0],[0,5,15,25,30]);
+ assert.ok(result.stops.every(a=>a.join(',')==='0,5,15,25,30'));
+ assert.equal(result.existing,3);assert.equal(result.uncoveredAccess,0);
+});
+test('a synthetic stop is retained for a real coverage gap and assigned to all lines sharing the road',()=>{
+ const path=Array.from({length:21},(_,i)=>[50,16+i/700]);
+ const catalog=new Map([[k(path[4]),{p:path[4],name:'OSM',neighbors:new Set([k(path[3]),k(path[5])])}]]);
+ const entries=[entry(path,[0,4,10,11,20]),entry(path,[0,4,12,20]),entry(path.slice().reverse(),[0,8,16,20])];
+ const index=p=>Math.round((p[1]-16)*700);
+ const cells=p=>{const i=index(p);return [0,4,11,20].filter(j=>Math.abs(i-j)<=2).map(String)};
+ const result=m.unify(entries,catalog,{accessCells:cells});
+ assert.equal(result.uncoveredAccess,0);assert.equal(result.after,4);
+ assert.ok(result.stops.every(a=>a.length===4));
+ const synthetic=result.stops[0].find(i=>i>4&&i<20);assert.ok(synthetic>=9&&synthetic<=13);
+ assert.ok(entries.every((e,j)=>uses(result,entries,j,path[synthetic])));
+});
+test('near duplicates on a shared road are consolidated, but mandatory anchors stay even in tight spacing',()=>{
+ const path=Array.from({length:21},(_,i)=>[50,16+i/3500]); // 20 m steps
+ const catalog=new Map([4,5].map(i=>[k(path[i]),{p:path[i],name:'Rynek',neighbors:new Set([k(path[i-1]),k(path[i+1])])}]));
+ const e=[entry(path,[0,4,5,6,9,20]),entry(path,[0,5,8,20])];
+ const result=m.unify(e,catalog,{accessCells:()=>['served'],keep:new Set([k(path[9])])});
+ assert.equal(result.duplicateOSM,1);assert.equal(result.existing,1);
+ assert.ok(e.every((_,i)=>uses(result,e,i,path[9])));
+ assert.equal(result.uncoveredAccess,0);
+});
+test('spacing conflicts are diagnostic, not silently turned into excessive synthetic stops',()=>{
+ const path=Array.from({length:11},(_,i)=>[50,16+i/3500]);
+ const entries=[entry(path,[0,5,10])],cells=p=>k(p)===k(path[5])?['unique']:['other'];
+ const result=m.unify(entries,new Map(),{accessCells:cells});
+ assert.equal(result.uncoveredAccess,1);
+ assert.deepEqual(result.stops,[[0,10]]);
 });

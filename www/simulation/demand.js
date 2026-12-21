@@ -160,7 +160,7 @@ const generate=make('button','Zaproponuj sieć');async function nameNetworkStops
 let count=0;for(const [k,p] of missing){let place='',pd=5;for(const f of places){const d=dist(p,f.p);if(d<pd){pd=d;place=f.name}}let street='',sd=.12;const [x,y]=bucket(p);for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(const f of bins.get((x+dx)+','+(y+dy))||[]){const ax=(f.a[0]-p[0])*111,ay=(f.a[1]-p[1])*70,bx=(f.b[0]-f.a[0])*111,by=(f.b[1]-f.a[1])*70,t=Math.max(0,Math.min(1,-(ax*bx+ay*by)/Math.max(1e-12,bx*bx+by*by))),d=Math.hypot(ax+t*bx,ay+t*by);if(d<sd){sd=d;street=f.name}}const name=[place,street].filter(Boolean).join(' – ');if(name){names.set(k,name);count++}}
 
 for(const l of targets){l.directionStopNames={...l.directionStopNames};for(const p of positions(l)){const k=stopKey(p);if(names.has(k))l.directionStopNames[k]=names.get(k)}l.stopNames={...l.stopNames};for(const i of lineStops(l)){const name=names.get(stopKey(l.path[i]));if(name&&(!l.stopNames[i]||catalog.get(stopKey(l.path[i]))?.name))l.stopNames[i]=name}}return count;}
-function stopLayoutSignature(l){return 'shared-v1:'+lineStops(l).join(',')}
+function stopLayoutSignature(l){return 'shared-v2:'+lineStops(l).join(',')}
 function positionIndices(path,positions){
  const out=[];let from=0;
  for(const p of positions){const k=stopKey(p);let i=from;while(i<path.length&&stopKey(path[i])!==k)i++;if(i===path.length)i=-1;
@@ -176,7 +176,7 @@ function sharedStopNames(l,oldNames,catalog){
 function normalizeBaseStopLayout(routes,catalog,keep=generationProtectedStops||new Set()){
  synchronizeStops(routes);
  const entries=routes.map(l=>({path:l.path,stops:lineStops(l).slice(),locked:!!l.manualDirections,excluded:new Set(l.excludedStops||[])}));
- const r=networkStopModel.unify(entries,catalog.catalogue,{keep,shift:.15,dist});
+ const r=networkStopModel.unify(entries,catalog.catalogue,{keep,dist,accessCells:planningStopAccessCells()});
  routes.forEach((l,i)=>{if(entries[i].locked)return;const next=r.stops[i];if(next.join(',')!==entries[i].stops.join(',')){l.stops=next;delete l.sharedStopPlan;delete l.directionSource;delete l.directionVariants}});
  synchronizeStops(routes);return r;
 }
@@ -198,9 +198,9 @@ function normalizeDirectionalStopLayout(routes,catalog,{keep=generationProtected
   for(const {entry,owner} of pending){entries.push(entry);owners.push(owner)}
  }
  // Explicitly edited directions provide stop anchors but are not changed.
- // For an already saved project, keep its existing stops unless a nearby
- // replacement lies on every relevant route; protected sites stay pinned.
- const r=networkStopModel.unify(entries,catalog.catalogue,{keep,shift:.15,dist});
+ // Existing OSM stops come first; synthetic points fill uncovered demand
+ // only, and protected sites stay pinned.
+ const r=networkStopModel.unify(entries,catalog.catalogue,{keep,dist,accessCells:planningStopAccessCells()});
  const changed=new Set();
  for(const [i,e] of entries.entries()){
   if(e.locked)continue;
@@ -214,7 +214,7 @@ function normalizeDirectionalStopLayout(routes,catalog,{keep=generationProtected
  for(const l of changed){
   l.directionSource=JSON.stringify(l.path);
   sharedStopNames(l,owners.find(o=>o.l===l).oldNames,catalog.catalogue);
-  l.sharedStopPlan='shared-v1:'+l.stops.join(',');
+  l.sharedStopPlan='shared-v2:'+l.stops.join(',');
  }
  synchronizeStops(routes);return {...r,lines:changed.size,skipped:routes.length-changed.size};
 }
@@ -621,6 +621,23 @@ function accessModel(){
  const bins=new Map(residentialHubs.map(h=>[key(h.p),h])),cache=new Map(),max=Math.max(.05,Number(access.value)/1000||1),min=Math.min(max,Math.max(.05,Number(minAccess.value)/1000||.2)),scale=Math.max(1,Number(densityScale.value)||700);
  return p=>{const k=p.join(',');if(cache.has(k))return cache.get(k);const [x,y]=cell(p);let n=0;for(let i=-5;i<=5;i++)for(let j=-5;j<=5;j++){const h=bins.get([x+i,y+j].join(','));if(h&&dist(p,h.p)<=.5)n+=h.n}const v=Math.max(min,max/(1+Math.pow(n/scale,.9)));cache.set(k,v);return v};
 }
+// Cache actual demand/residential cells for the shared-stop planner.
+ // This is the geographic planning catchment; the final assignment and
+ // protected workplace checks still use the real walking network.
+let stopAccessContext=null;
+function planningStopAccessCells(){
+ const sig=[access.value,minAccess.value,densityScale.value].join('|');
+ if(stopAccessContext?.flows!==flows||stopAccessContext.hubs!==residentialHubs||stopAccessContext.diagnostics!==poiDiagnostics||stopAccessContext.sig!==sig){
+  const points=demandPoints();
+  for(const h of residentialHubs)if(h.n>0)points.set(key(h.p),h.p);
+  for(const h of Object.values(poiDiagnostics))if(h.position&&(h.workersAssigned>0||h.studentsAssigned>0||h.railAssigned>0))points.set(key(h.position),h.position);
+  const reach=accessModel(),range=Math.ceil(Math.max(.05,Number(access.value)/1000||1)*10)+1,cache=new Map();
+  const find=p=>{const k=stopKey(p);if(cache.has(k))return cache.get(k);const [x,y]=cell(p),out=[];for(let i=-range;i<=range;i++)for(let j=-range;j<=range;j++){const id=(x+i)+','+(y+j),q=points.get(id);if(q&&dist(p,q)<=reach(q))out.push(id)}
+   if(cache.size>=30000)cache.delete(cache.keys().next().value);cache.set(k,out);return out};
+  stopAccessContext={flows,hubs:residentialHubs,diagnostics:poiDiagnostics,sig,find,available:points.size>0};
+ }
+ return stopAccessContext.available?stopAccessContext.find:null;
+}
 // Stops are stored as ordered path vertex indices; regenerate after geometry changes.
 let stopDemandSource=null,stopDemandBins=new Map(),automaticStops=new WeakMap(),automaticStopContext=null;
 function baseLineStops(l){
@@ -634,8 +651,17 @@ function baseLineStops(l){
  for(const p of path){const [x,y]=cell(p);scores.push(scoreMemo.get(x+','+y,()=>{let score=0;for(let dx=-3;dx<=3;dx++)for(let dy=-3;dy<=3;dy++){const n=stopDemandBins.get([x+dx,y+dy].join(','))||0;score+=n/(1+dx*dx+dy*dy)}return score},()=>1))}
  const out=[0];let last=0;while(last<path.length-1){const spacing=Math.max(.35,Math.min(1.2,reach(path[last])*1.2));if(km.at(-1)-km[last]<=spacing*1.25)break;let best=-1,value=-Infinity;for(let i=last+1;i<path.length-1;i++){const gap=km[i]-km[last];if(gap>spacing*1.3&&best>=0)break;if(gap<spacing)continue;if(km.at(-1)-km[i]<spacing*.8)break;if(scores[i]<5)continue;const v=Math.log1p(scores[i])-2*Math.abs(gap-spacing)/spacing;if(v>value){best=i;value=v}}if(best<0)break;out.push(best);last=best}out.push(path.length-1);
  const real=networkStopModel.realIndices(path,busGraph?.stopCatalogue?.catalogue);
- // Do not create a theoretical stop a few metres from an existing one.
- const preferred=[...new Set([...out.filter(i=>i===0||i===path.length-1||!real.some(j=>Math.abs(km[i]-km[j])<=.15)),...real])].sort((a,b)=>a-b);
+ // The existing OSM stops and terminals are considered first.
+ const find=planningStopAccessCells(),selected=new Set([0,path.length-1,...real]),covered=new Set();
+ if(find)for(const i of selected)for(const k of find(path[i]))covered.add(k);
+ for(const i of out){
+  if(selected.has(i))continue;
+  if([...selected].some(j=>Math.abs(km[i]-km[j])<.25))continue;
+  const cells=find?.(path[i]);
+  if(cells&&!cells.some(k=>!covered.has(k)))continue;
+  selected.add(i);if(cells)for(const k of cells)covered.add(k);
+ }
+ const preferred=[...selected].sort((a,b)=>a-b);
  automaticStops.set(path,{sig,out:preferred});return preferred;
 }
 const stopKey=p=>p.map(x=>x.toFixed(5)).join(',');
@@ -1483,6 +1509,11 @@ generate.onclick=async()=>{if(workDemandVersion!==workDemandModel.VERSION&&flows
 const compact=generationMode.value==='milp';let compactSettings=null;
 try{if(compact)compactSettings=networkCompactModel.settings(generationLoss.value)}catch(e){status.textContent=e.message;alert(e.message);return}
 generationProtectedStops=new Set();
+const generationAccessAnchors=new Map();
+function protectGenerationAccess(id,p){
+ if(p)generationAccessAnchors.set(id,stopKey(p));else generationAccessAnchors.delete(id);
+ generationProtectedStops.clear();for(const k of generationAccessAnchors.values())generationProtectedStops.add(k);
+}
 const originalProject=lines,oldStats={...frequencyPlan},oldMissed={snapshot:missedSnapshot,flows:missedFlows,historical:showHistoricalMissed,buttonHidden:historicalMissedButton.hidden},oldGeometry=assignmentGeometryCache;
 let compactSaved=false,qualityBaseline=null,referenceRoutes=[],before=null;
 let checkpoint=null,recoveryRoutes=null,recoveryCalculated=false,generatorSelection={method:'greedy',requested:generationMode.value};
@@ -1667,13 +1698,13 @@ async function ensureMajorJobs(addMissing=true,repairTarget=null){
   }
   if(!nearest&&repairTarget){await repairTarget(h,p=>dist(h.p,p)<=max&&walk(p)<=max,max);check()}
   if(!nearest&&addMissing&&next.length<limit){await feeder(h.p,h.n,'secondary',p=>walk(p)<=max,max);check()}
-  if(nearest){protectedWorkLines.add(String(nearest.name));if(nearestPoint)generationProtectedStops?.add(stopKey(nearestPoint))}else missingWorkplaces.push(h.name||h.p.join(', '));
+  protectGenerationAccess('work:'+h.p.join(','),nearestPoint);if(nearest){protectedWorkLines.add(String(nearest.name))}else missingWorkplaces.push(h.name||h.p.join(', '));
  }
 }
 await ensureMajorJobs();
 // Named settlements are independent coverage targets, not individual high-demand cells.
 const settlements=[];for(const f of poiData.features){const t=f.properties?.tags||{};if(f.geometry?.type!=='Point'||!t.name||!['village','hamlet','town','suburb'].includes(t.place))continue;const p=center(f);if(!p)continue;const homes=residentialHubs.filter(h=>dist(h.p,p)<=1);const population=homes.reduce((n,h)=>n+h.n,0);settlements.push({p,name:t.name,n:population,homes})}
-settlements.sort((a,b)=>b.n-a.n);const settlementCovered=v=>{let best=null,d=Infinity;for(const l of next)for(const i of lineStops(l)){const p=l.path[i],z=dist(v.p,p);if(z<d&&z<=reach(v.p)){d=z;best=p}}if(best)generationProtectedStops?.add(stopKey(best));return !!best};
+settlements.sort((a,b)=>b.n-a.n);const settlementCovered=v=>{let best=null,d=Infinity;for(const l of next)for(const i of lineStops(l)){const p=l.path[i],z=dist(v.p,p);if(z<d&&z<=reach(v.p)){d=z;best=p}}protectGenerationAccess('settlement:'+v.p.join(','),best);return !!best};
 let settlementDone=0;for(const v of settlements){await netStage('Obsługa miejscowości: '+v.name,++settlementDone,settlements.length);synchronizeStops(next);if(settlementCovered(v))continue;let ok=await feeder(v.p,v.n,'peripheral');if(!ok)for(const h of v.homes.sort((a,b)=>b.n-a.n).slice(0,8)){if(await feeder(h.p,v.n,'peripheral'))break}}
 await netStage('Obsługa celów podróży',0,workplaces.length);let jobDone=0;for(const h of workplaces){if(h.strongWork)continue;if(next.length>=limit)break;await netStage('Obsługa celów podróży',++jobDone,workplaces.length);if(!workplaceCovered(h))await feeder(h.p,h.n,'secondary')}
 const peripheral=[...top.slice(0,600),...eligible].sort((a,b)=>b.n-a.n);let checked=0;for(const a of peripheral){if(++checked%10===0||checked===peripheral.length)await netStage('Linie peryferyjne',checked,peripheral.length);if(next.length>=limit)break;if(next.some(l=>baseLineStops(l).some(i=>dist(a.p,l.path[i])<=reach(a.p))))continue;await feeder(a.p,a.n,'peripheral')}
@@ -1773,7 +1804,8 @@ if(compact){
  await netStage(generatorSummary());
 }
 workAccessGraph=null;if(!compact){await netStage('Nazewnictwo przystanków…');await nameNetworkStops(next)}
-const initialFailures=await planDirectionalGeometry(next,{shared:true});
+const stopReport={};const initialFailures=await planDirectionalGeometry(next,{shared:true,sharedReport:stopReport});
+if(stopReport.uncoveredAccess>0)warnGeneration('Przy zachowaniu odstępów między nowymi przystankami pozostało '+stopReport.uncoveredAccess+' niepokrytych par kierunek–pole; sprawdź raport dostępności');
 if(initialFailures)warnGeneration('Brak pełnego legalnego przebiegu kierunków dla '+initialFailures+' linii');
 await netStage('Automatyczny zapis roboczy tras przed obliczaniem częstotliwości…');
 recoveryRoutes=next.map(generationGeometry);
@@ -1799,7 +1831,7 @@ if(compact){
   if(!quality.ok)warnGeneration('Utrata '+(100*quality.fraction).toFixed(2)+'% podróży przekracza '+(100*compactSettings.loss)+'%');
  }catch(e){warnGeneration('Niepotwierdzona porównywalność popytu: '+e.message)}
  const physicalStops=coverageStops(lawful.routes),existingStops=[...physicalStops.keys()].filter(k=>busGraph.stopCatalogue.catalogue.has(k)).length;
- generatorSelection.commonStops={total:physicalStops.size,existingOSM:existingStops,importedOSM:busGraph.stopCatalogue.imported,matchedOSM:busGraph.stopCatalogue.matched};
+ generatorSelection.commonStops={total:physicalStops.size,existingOSM:existingStops,synthetic:physicalStops.size-existingStops,spacingPolicy:{...stopReport},importedOSM:busGraph.stopCatalogue.imported,matchedOSM:busGraph.stopCatalogue.matched};
  const stats=slimmingTotals(lawful.routes);generatorSelection.actualService={buses:stats.buses,km:stats.km,lines:stats.lines};
  const previous=originalProject.length?slimmingTotals(originalProject):null;
  // Compare the same physical walking graph and NMT for both projects,
