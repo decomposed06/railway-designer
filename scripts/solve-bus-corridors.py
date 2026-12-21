@@ -366,6 +366,7 @@ def scheduled_variables(layout, variable, row):
     departures. Capacity for a single departure is one whole vehicle."""
     slots, options, periods, dirs, auto = (layout[k] for k in
                                           ("slots", "options", "periods", "dirs", "auto"))
+    max_headways = layout.get('max_headways', [None]*len(options))
     by_line = [[] for _ in options]
     for k, (l, h, d) in enumerate(slots):
         by_line[l].append((k, h, d))
@@ -390,13 +391,13 @@ def scheduled_variables(layout, variable, row):
             raise ValueError("Niekompletne warianty taktu")
         records = []
         for t, opts in types.items():
-            reg, sparse = variable(ub=1., binary=True), variable(ub=1., binary=True)
+            reg, sparse = variable(ub=1., binary=True), variable(ub=0. if max_headways[l] else 1., binary=True)
             regular = []
             for b in (0, 1):
                 n = mask.count(b)
                 fast = 1 if 1 in mask else 0
                 accepted = [(i, c, cost*n) for i, (c, cost) in opts.items()
-                            if (n or i == 0) and (i != 120 or all(
+                            if (n or i == 0) and (not max_headways[l] or not n or 0 < i <= max_headways[l]) and (i != 120 or all(
                             (h>0 and mask[h-1]==b) or (h<23 and mask[h+1]==b)
                             for h in range(24) if mask[h]==b)) and (not auto[l] or b != fast or i == 0 or
                             i <= {"solo": 60, "articulated": 30}.get(t, 120))]
@@ -468,8 +469,9 @@ def scheduled_variables(layout, variable, row):
                     possible = [k for k in trips if trips[k][2] == d and peaks[k] > 1e-5]
                     possible.sort(key=lambda k: (-min(peaks[k], cap), trips[k][1]))
                     selected.update(possible[:MAX_SINGLE])
-                candidate(len(selected)*trip_cost, [sparse]+[trips[k][0] for k in sorted(selected)],
-                          [(k, cap if k in selected else 0.) for k in trips])
+                if not max_headways[l]:
+                    candidate(len(selected)*trip_cost, [sparse]+[trips[k][0] for k in sorted(selected)],
+                              [(k, cap if k in selected else 0.) for k in trips])
             if not candidates:
                 return False
             _, _, active, caps = min(candidates, key=lambda a: a[:2])
@@ -488,14 +490,21 @@ def solve_scheduled(data):
             and all(type(d) is int and d in (1, 2) for d in dirs)
             and all(type(v) is bool for v in auto)):
         raise ValueError("Nieprawidłowy model rozkładów")
+    max_headways = data.get('maxHeadways', [None]*len(options))
+    if not isinstance(max_headways, list) or len(max_headways) != len(options) or any(t is not None and (type(t) is not int or t not in TACTS) for t in max_headways):
+        raise ValueError('Nieprawidłowe takty magistralne')
     slots, slot_index, expanded_plans, plan_index, plan_source, expanded_groups = [], {}, [], {}, [], []
     total_alts = 0
     for h, n, alts in groups:
         if type(h) is not int or not 0 <= h < 24:
             raise ValueError("Nieprawidłowa godzina")
         total_alts += len(alts)
-        if not 1 <= len(alts) <= 100 or total_alts > MAX_ALTERNATIVES:
-            raise ValueError("Za dużo alternatyw lub pusta grupa")
+        if not alts:
+            raise ValueError('Pusta grupa relacji')
+        if len(alts) > 100:
+            raise ValueError(f'Grupa ma {len(alts)} alternatyw relacji (limit 100)')
+        if total_alts > MAX_ALTERNATIVES:
+            raise ValueError(f'Za dużo alternatyw relacji: {total_alts} (limit {MAX_ALTERNATIVES})')
         mapped = []
         for p, i, j in alts:
             if type(p) is not int or not 0 <= p < len(plans):
@@ -524,7 +533,7 @@ def solve_scheduled(data):
         return {"ok": True, "servicePlans": [{"type": choices[0]["type"], "mode": "regular", "intervals": [0, 0]} for choices in options],
                 "linePeaks": [0.]*len(options), "lineBoardings": [0.]*len(options), "periodPeaks": [[0.,0.] for _ in options],
                 "allocations": [], "cost": 0., "optimal": True}
-    layout = dict(slots=slots, options=options, periods=periods, dirs=dirs, auto=auto)
+    layout = dict(slots=slots, options=options, periods=periods, dirs=dirs, auto=auto, max_headways=max_headways)
     solved = _solve({**data, "plans": expanded_plans, "groups": expanded_groups, "options": [None]*len(slots)},
                     period_mode=True, schedule=layout)
     for diagnostic in (solved.get("diagnostic"), (solved.get("fallback") or {}).get("diagnostic")):

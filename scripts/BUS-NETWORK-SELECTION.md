@@ -125,6 +125,51 @@ generator nie przerywa automatycznie po pierwszej takiej utracie:
   zapisu, ale nadal obowiązują kontrole potoków, pojemności i legalności
   tras. Bez akceptacji poprzedni projekt pozostaje bez zmian.
 
+### Corridor-first compact generation
+
+The integrated default first routes the 600 largest aggregated OD relations
+and accumulates their estimated daily demand on physical road edges. It
+creates the highest-demand nonduplicated trunk candidates before generating
+other hub pairs and filling gaps with the working network. This replaces
+the first intermediate route-selection MILP (the final integrated MILP
+remains). No target count of routes is imposed.
+
+After baseline assignments, the largest measured hourly corridor flows
+are re-evaluated in both directions. Working and reference assignments
+are independent scenarios (take their maximum, not their sum). Contiguous
+shared road sections with at least three source routes are considered in
+descending measured peak order, without counting the same busiest edge twice. Up to 24 priority groups and 250
+geometric alternatives bound the candidate model, not the number of
+selected routes. In addition to original through routes, the candidate
+pool contains trunks, short turns around local high-load sections, and
+shorter feeder tails ending at an existing stop on the trunk. New slices
+must be reversible on the road graph; current route geometry and coverage
+remain alternatives.
+
+Price trunk candidates using the aggregated hourly corridor flow and the
+whole cycle length. Busy corridors (at least 120 passengers/hour in the
+baseline) target a regular headway of at most 20 minutes in active hours;
+at least 60 passengers/hour target 30 minutes. Peak loads larger than a
+single maximum-capacity service are distributed over multiple alternatives.
+For each priority corridor, the MILP prices both an estimated shortage of
+capacity on its busiest physical road edge and redundant complete routes.
+These are soft costs, not prohibitions: if accessibility or capacity
+requires additional routes the model can retain them. Independent
+verification recomputes both penalties. Transfer-based alternatives are
+considered across a broader set of OD relations (including new feeders),
+with a 0.9 planning weight for one transfer. Actual walking paths,
+directions, demand and fleet capacity are verified after generation;
+the planning constraints alone do not prove a validated timetable.
+
+Scheduled service must respect selected trunk headways during active
+periods rather than consolidate them into isolated courses. If the fleet
+MILP fails during generation, the measured baseline allocation is retained
+and each new line is independently sized to its hourly directional peak
+and trunk headway (with any residual shortage reported). The solver failure
+is still reported; this emergency offer is not an optimized shared
+allocation. Ordinary manual recalculation retains its earlier recovery
+behavior.
+
 ### Coverage-first compact generation
 
 The integrated candidate pool also includes complete, non-manual geometries

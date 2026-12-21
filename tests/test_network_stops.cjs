@@ -82,7 +82,7 @@ test('automatic recalculation of a loaded network normalizes saved directions wi
  routes[0].sharedStopPlan='shared-v2:0,2';
  assert.equal(await plan(routes,{shared:true,forceShared:true}),0);assert.equal(calls.length,2);
  assert.doesNotMatch(source,/unifyStopsButton|Ujednolić przystanki \(istniejące OSM\)/);
- assert.match(source,/async function balanceNetwork\(routes,\{review=true,shared=true,forceShared=false\}/);
+ assert.match(source,/async function balanceNetwork\(routes,\{review=true,shared=true,forceShared=false,generationFallback=false\}/);
  assert.match(source,/await balanceNetwork\(next,\{forceShared:true\}\);if\(!await persistNetwork\(next\)\)/);
 });
 

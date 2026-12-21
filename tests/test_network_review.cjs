@@ -40,7 +40,7 @@ test('generation autosaves routes and calculated variant without waiting for rev
  const s=readFileSync(require.resolve('../www/simulation/demand.js'),'utf8');
  const g=s.slice(s.indexOf('generate.onclick=async()=>'),s.indexOf('async function exportSingleLineSvg'));
  assert.doesNotMatch(g,/reviewNetworkVariant|milpPlanReview\.ask|milpPlanReview\.cancelled/);
- assert.match(g,/await saveGeneratedDraft\(recoveryRoutes,false\)[\s\S]*?await balanceNetwork\(draft,\{shared:true,review:false\}\)/);
+ assert.match(g,/await saveGeneratedDraft\(recoveryRoutes,false\)[\s\S]*?await balanceNetwork\(draft,\{shared:true,review:false,generationFallback:true\}\)/);
  assert.match(g,/await saveGeneratedDraft\(lawful\.routes,true\)[\s\S]*?buildCoverageGraph/);
  assert.match(g,/if\(!quality.ok\)warnGeneration/);
  assert.match(g,/if\(overloaded.length\)warnGeneration/);

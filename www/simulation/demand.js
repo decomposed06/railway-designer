@@ -928,7 +928,7 @@ function corridorTrial(routes){
 async function balanceNetworkLegacy(routes,{shared=true,forceShared=false,sharedReport=null}={}){frequencyPlan.optimizer=null;await planDirectionalGeometry(routes,{shared,forceShared,sharedReport});await prepareMatomiGraph();for(const l of routes){delete l.servicePlan;l.interval=30}const signature=()=>JSON.stringify(routes.map(l=>[l.interval,l.vehicleType]));const seen=new Set([signature()]);let missed=0;const history=[];const record=(label,before)=>{history.push({label,rows:routes.map((l,j)=>({name:l.name,boarding:l.dailyBoardings,peak:l.peak,intervalBefore:before[j],interval:l.interval,type:l.vehicleType,profile:(()=>{const {parts,...p}=corridorProfile(l);return p})()}))});frequencyPlan.iterations=history;console.table(history.at(-1).rows);const pre=document.createElement('pre');pre.textContent=history.map(h=>h.label+'\n'+h.rows.map(r=>r.name+': '+r.boarding+' pas. · szczyt '+r.peak+' · '+r.intervalBefore+' → '+r.interval+' min · '+r.type).join('\n')).join('\n\n');assignmentProfileBody.append(pre)};for(let i=1;i<=5;i++){const before=signature(),intervals=routes.map(l=>l.interval);missed=await frequencyPlan(routes,'Iteracja '+i+'/5 · ',i<=2);record('Iteracja '+i,intervals);if(i===1){frequencyPlan.sharedDemand=sharedDemandMatrix(routes);console.info('Macierz popytu odcinkowego przy 30 min',frequencyPlan.sharedDemand.length,'odcinków');}if(i<=2)continue;const after=signature();if(after===before){frequencyPlan.summary+=' · stabilizacja po '+i+' iteracjach';break}if(seen.has(after))break;seen.add(after)}missed=await frequencyPlan(routes,'Weryfikacja końcowa · ',true);record('Weryfikacja końcowa',routes.map(l=>l.interval));const candidate=corridorTrial(routes);if(candidate){const snapshot=routes.map(l=>({interval:l.interval,vehicleType:l.vehicleType})),baseMissed=missed,baseCost=routes.reduce((n,l)=>n+l.buses*(1+.25*fleetTypes[l.vehicleType].cost)+cycleKm(l)*60/l.interval*fleetTypes[l.vehicleType].cost/25,0),baseBoard=routes.reduce((n,l)=>n+l.dailyBoardings,0);const a=routes[candidate.i],b=routes[candidate.k];a.interval=candidate.nextA;b.interval=candidate.nextB;missed=await frequencyPlan(routes,'Próba korytarzowa · ',true);const cost=routes.reduce((n,l)=>n+l.buses*(1+.25*fleetTypes[l.vehicleType].cost)+cycleKm(l)*60/l.interval*fleetTypes[l.vehicleType].cost/25,0);const feasible=routes.every(l=>l.peak<=60/l.interval*fleetTypes[l.vehicleType].capacity*Number(occupancy.value)/100||l!==a&&l!==b);record('Próba korytarzowa '+a.name+' / '+b.name,snapshot.map(x=>x.interval));if(!feasible||cost>baseCost||missed>baseMissed){routes.forEach((l,i)=>Object.assign(l,snapshot[i]));missed=await frequencyPlan(routes,'Odrzucono próbę · ',true);record('Odrzucono próbę',snapshot.map(x=>x.interval))}}const overloaded=routes.filter(l=>l.peak>60/l.interval*(fleetTypes[l.vehicleType]?.capacity||0)*Number(occupancy.value)/100).length;frequencyPlan.summary+=' · brak pełnej stabilizacji; linie powyżej docelowego napełnienia: '+overloaded;return missed}
 // Joint discrete service optimization. One baseline assignment + one independent
 // verification; the mathematical solver does not reroute the network repeatedly.
-async function balanceNetwork(routes,{review=true,shared=true,forceShared=false}={}){
+async function balanceNetwork(routes,{review=true,shared=true,forceShared=false,generationFallback=false}={}){
  const sharedReport={};frequencyPlan.commonStops=sharedReport;
  if(balanceMode.value==='legacy')return balanceNetworkLegacy(routes,{shared,forceShared,sharedReport});
  const variable=balanceMode.value==='periods',frozen=balanceMode.value!=='joint-recheck';
@@ -937,7 +937,7 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false}
  
  const intervalList=servicePeriodModel.TACTS,occ=Number(occupancy.value)/100;
  const options=routes.map(l=>{const km=cycleKm(l),cycle=km/25*60+10,choices=[];for(const [type,t] of Object.entries(fleetTypes)){if(l.vehicleMode&&l.vehicleMode!=='auto'&&l.vehicleMode!==type)continue;for(const interval of intervalList){
- if(!variable&&!servicePeriodModel.fleetAllowed(type,interval,servicePeriodModel.automaticFleet(l)))continue;
+ if(!variable&&(!servicePeriodModel.fleetAllowed(type,interval,servicePeriodModel.automaticFleet(l))||([10,20,30].includes(l.corridorHeadway)&&interval>l.corridorHeadway)))continue;
  const buses=Math.ceil(cycle/interval),cost=buses*(1+.25*t.cost)+km*60/interval*t.cost/25;choices.push({type,interval,buses,cost,capacity:60/interval*t.capacity*occ});
  }if(variable)choices.push({type,interval:0,buses:0,cost:0,capacity:0});}return choices});
  const costOf=(l)=>{if(servicePeriodModel.sparse(l.servicePlan))return servicePeriodModel.cost(l,cycleKm(l),fleetTypes[l.vehicleType]);const t=fleetTypes[l.vehicleType],km=cycleKm(l),buses=Math.ceil((km/25*60+10)/l.interval);return t?buses*(1+.25*t.cost)+km*60/l.interval*t.cost/25:0};
@@ -957,13 +957,14 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false}
  const inspectOverloads=()=>routes.flatMap(l=>{const w=servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ);return w?.overloaded?[{line:l.name,peak:w.peak,capacity:w.capacity,hour:w.hour,direction:w.direction,extra:w.peak-w.capacity}]:[]});
  const measure=()=>({...frequencyPlan.stats,buses:routes.reduce((n,l)=>n+l.buses,0),cost:routes.reduce((n,l)=>n+(variable?servicePeriodModel.cost(l,cycleKm(l),fleetTypes[l.vehicleType]):costOf(l)),0)});
  let solved=null,candidate=null,candidateOverloaded=[],failureDiagnostic=null,stage='solver',accounting=null;
+ const maxHeadways=routes.map(l=>[10,20,30].includes(l.corridorHeadway)?l.corridorHeadway:null);
  const periods=variable?servicePeriodModel.masks(input,routes):null,automaticFleet=routes.map(servicePeriodModel.automaticFleet),lineDirections=routes.map(l=>l.circular||l.oneWay?1:2);
  if(variable)prior.cost=priorRoutes.reduce((n,l,i)=>n+servicePeriodModel.cost(l,l.cycle,fleetTypes[l.vehicleType],periods[i]),0);
  try{
  await netStage('MILP · wspólne relacje: '+input.groups.filter(g=>g[2].length>1).length+' grup · dobór taboru');
  const auth=await fetch('/session-status.php').then(r=>r.json());
  if(!auth.logged_in||!auth.csrf)throw Error('Zaloguj się ponownie, aby uruchomić solver');
- const response=await fetch('/api/bus-solver.php',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':auth.csrf},body:JSON.stringify({...input,options,returnAllocations:frozen,...(variable?{periods,automaticFleet,lineDirections,scheduled:true}:{})})});
+ const response=await fetch('/api/bus-solver.php',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':auth.csrf},body:JSON.stringify({...input,options,returnAllocations:frozen,...(variable?{periods,automaticFleet,lineDirections,maxHeadways,scheduled:true}:{})})});
  try{solved=await response.json()}catch(e){throw Error('Solver HTTP '+response.status+' – nieprawidłowa odpowiedź serwera')}
  if(!response.ok||!solved.ok){
   const d=solved.diagnostic;failureDiagnostic=d??null;const box=document.createElement('div'),heading=document.createElement('strong');
@@ -976,7 +977,7 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false}
    box.append(msg,report);msg.textContent=detail+' Poprzedni plan pozostaje bez zmian.';
   }else{msg.textContent=detail;box.append(msg)}
   const download=document.createElement('button');download.type='button';download.textContent='Pobierz model diagnostyczny (JSON)';download.onclick=()=>{
-   const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({...input,options,returnAllocations:frozen,...(variable?{periods,automaticFleet,lineDirections,scheduled:true}:{}),lineNames:routes.map(l=>l.name),diagnostic:d})],{type:'application/json'}));a.href=url;a.download='diagnostyka-milp.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+   const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({...input,options,returnAllocations:frozen,...(variable?{periods,automaticFleet,lineDirections,maxHeadways,scheduled:true}:{}),lineNames:routes.map(l=>l.name),diagnostic:d})],{type:'application/json'}));a.href=url;a.download='diagnostyka-milp.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   };box.append(download);assignmentProfileBody.append(box);assignmentProfile.open=true;assignmentProfileTitle.textContent='Profiler i diagnoza ostatniej próby MILP';
   throw Error(detail);
  }
@@ -987,11 +988,13 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false}
   const plans=solved.servicePlans.map((v,i)=>{
    if(!options[i].some(o=>o.type===v.type))throw Error('Nieprawidłowy tabor');
    if(v.mode==='sparse'){
+    if(maxHeadways[i])throw Error('Magistrala wymaga regularnego taktu');
     const plan={version:2,mode:'sparse',departures:v.departures};
     if(!servicePeriodModel.sparse(plan)||plan.departures.length!==lineDirections[i]||plan.departures.some(ds=>ds.some(h=>periods[i][h]<0)))throw Error('Nieprawidłowe godziny pojedynczych kursów');
     return {type:v.type,plan,interval:120};
    }
    if(v.mode!=='regular'||!Array.isArray(v.intervals)||v.intervals.length!==2||v.intervals.some(n=>n!==0&&!servicePeriodModel.TACTS.includes(n)))throw Error('Nieprawidłowy takt');
+   if(maxHeadways[i]&&v.intervals.some((t,b)=>periods[i].includes(b)&&(!t||t>maxHeadways[i])))throw Error('Nie zachowano taktu magistrali '+routes[i].name);
    const plan={version:1,intervals:v.intervals,hours:periods[i]},fast=servicePeriodModel.limits({servicePlan:plan}).min;
    if(!servicePeriodModel.fleetAllowed(v.type,fast,automaticFleet[i]))throw Error('Nieprawidłowy tabor dla taktu linii '+routes[i].name);
    return {type:!fast&&automaticFleet[i]?'mini':v.type,plan,interval:fast||120};
@@ -1035,7 +1038,7 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false}
  const noiseConsolidation=[],milpVerified={...verified};
  if(variable&&frozen&&(valid||capacityFallback)){
   const blockedLines=new Set(overloaded.map(o=>String(o.line)));
-  for(const [i,l] of routes.entries()){if(blockedLines.has(String(l.name)))continue;const proposal=lowNoiseService.propose(l,{fleet:fleetTypes,occupancy:occ,cycleKm:cycleKm(l),service:servicePeriodModel,directionBoardings:accounting?.directionBoardings?.[i],directionProtected:accounting?.directionProtected?.[i],directionSchool:accounting?.directionSchool?.[i]});if(!proposal)continue;
+  for(const [i,l] of routes.entries()){if(blockedLines.has(String(l.name))||maxHeadways[i])continue;const proposal=lowNoiseService.propose(l,{fleet:fleetTypes,occupancy:occ,cycleKm:cycleKm(l),service:servicePeriodModel,directionBoardings:accounting?.directionBoardings?.[i],directionProtected:accounting?.directionProtected?.[i],directionSchool:accounting?.directionSchool?.[i]});if(!proposal)continue;
    Object.assign(l,proposal.update);lineDiagnostics.set(l,l.diag);noiseConsolidation.push(proposal.diagnostic);
   }
   if(noiseConsolidation.length){Object.assign(verified,measure());record('Konsolidacja znikomych potoków (dobowa liczba kursów)',before);frequencyPlan.summary+=' · konsolidacja znikomych potoków: '+noiseConsolidation.length+' linii (godziny orientacyjne, przesiadki do sprawdzenia)';}
@@ -1061,6 +1064,32 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false}
    if(p.servicePlan)l.servicePlan=p.servicePlan;else delete l.servicePlan;
    l.buses=fleetCount(l);lineDiagnostics.set(l,l.diag);
   });
+  // A fresh generated network has no previous meaningful schedule. If
+  // the joint solver fails, size vehicles independently to the measured
+  // hourly baseline instead of making every route run every 30 minutes.
+  let fallbackService=false;
+  if(generationFallback){
+   for(const [i,l] of routes.entries()){
+    try{
+     const hourly=networkCompactModel.profile(l);if(!hourly)continue;
+     const locked=l.vehicleMode&&l.vehicleMode!=='auto'?l.vehicleMode:null,peak=Math.max(...hourly);
+     if(variable){
+      const service=networkCompactModel.estimateService(l.km,hourly,occ,{cycleKm:cycleKm(l),type:locked,maxHeadway:maxHeadways[i]});
+      const mask=hourly.map(n=>n<=1e-8?-1:n>=peak*.6?1:0);
+      if(service){
+       l.vehicleType=service.type;const bands=[0,1].map(b=>service.intervals[mask.indexOf(b)]||0);
+       l.servicePlan={version:1,intervals:bands,hours:mask};l.interval=Math.min(...bands.filter(Boolean),120);
+      }else{
+       l.vehicleType=locked||'articulated';l.servicePlan={version:1,intervals:[0,1].map(b=>mask.includes(b)?10:0),hours:mask};l.interval=10;
+      }
+     }else{
+      const sorted=options[i].slice().sort((a,b)=>Number(b.capacity>=peak)-Number(a.capacity>=peak)||(a.capacity>=peak&&b.capacity>=peak?a.cost-b.cost:b.capacity-a.capacity));
+      if(!sorted.length)continue;l.vehicleType=sorted[0].type;l.interval=sorted[0].interval;delete l.servicePlan;
+     }
+     l.buses=fleetCount(l);fallbackService=true;
+    }catch(err){console.warn('Awaryjny dobór taboru linii '+l.name,err)}
+   }
+  }
   missedSnapshot=savedMissed;missedFlows=savedFlows;missedRoadCache=null;
   frequencyPlan.stats={...baseline};frequencyPlan.summary=savedSummary;
   const retained=measure(),overloaded=inspectOverloads();
@@ -1069,10 +1098,10 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false}
   const signed=n=>Number.isFinite(n)?(n>=0?'+':'')+n.toFixed(3):'nie ustalono';
   const deltaServed=candidate?candidate.served-baseline.served:null,deltaBoardings=candidate?candidate.boardings-baseline.boardings:null;
   const reason=String(e?.message||e);
-  frequencyPlan.optimizer={method:variable?'fixed-demand-scheduled-v2':frozen?'fixed-demand-milp-v2':'joint-leg-milp-v1',assignmentPasses:frozen||!candidate?1:2,prior,baseline,verified:retained,solver,overloaded,loss:0,valid:false,rejected:true,failure:{stage,reason,diagnostic:failureDiagnostic,accounting:e?.milpDiagnostic?{...e.milpDiagnostic,lineName:routes[e.milpDiagnostic.line]?.name??null}:null,candidate,deltaServed,deltaBoardings,overloaded:candidateOverloaded},lineResults:routes.map(l=>({name:l.name,verifiedPeak:l.diag?.peak?.n??l.peak,verifiedBoarding:l.dailyBoardings,capacity:servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ)?.capacity??0,frequency:servicePeriodModel.label(l),overloaded:overloaded.some(o=>o.line===l.name)}))};
-  record('Odrzucono plan MILP – zachowano popyt bazowy i poprzedni tabor',beforeIntervals);
+  frequencyPlan.optimizer={method:variable?'fixed-demand-scheduled-v2':frozen?'fixed-demand-milp-v2':'joint-leg-milp-v1',assignmentPasses:frozen||!candidate?1:2,prior,baseline,verified:retained,solver,overloaded,loss:0,valid:false,rejected:true,fallbackService,failure:{stage,reason,diagnostic:failureDiagnostic,accounting:e?.milpDiagnostic?{...e.milpDiagnostic,lineName:routes[e.milpDiagnostic.line]?.name??null}:null,candidate,deltaServed,deltaBoardings,overloaded:candidateOverloaded},lineResults:routes.map(l=>({name:l.name,verifiedPeak:l.diag?.peak?.n??l.peak,verifiedBoarding:l.dailyBoardings,capacity:servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ)?.capacity??0,frequency:servicePeriodModel.label(l),overloaded:overloaded.some(o=>o.line===l.name)}))};
+  record(fallbackService?'Odrzucono plan MILP – awaryjnie dobrano tabor do popytu każdej linii':'Odrzucono plan MILP – zachowano popyt bazowy i poprzedni tabor',beforeIntervals);
   frequencyPlan.iterations=history;
-  frequencyPlan.summary+=' · MILP odrzucony: '+reason+' · Różnica podróży: '+signed(deltaServed)+' · Różnica wsiadań: '+signed(deltaBoardings)+' · Zachowano przypisanie bazowe i poprzedni plan taborowy; linie powyżej docelowej pojemności: '+overloaded.length;
+  frequencyPlan.summary+=' · MILP odrzucony: '+reason+' · Różnica podróży: '+signed(deltaServed)+' · Różnica wsiadań: '+signed(deltaBoardings)+' · Zachowano przypisanie bazowe i '+(fallbackService?'awaryjnie dobrano ofertę':'poprzedni plan taborowy')+'; linie powyżej docelowej pojemności: '+overloaded.length;
   const pre=document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=JSON.stringify(frequencyPlan.optimizer,null,2);assignmentProfileBody.append(pre);assignmentProfile.open=true;
   return frozen?baselinePass.missed:Math.round(baseline.unserved+baseline.lostAccess);
  }
@@ -1371,9 +1400,10 @@ async function compactBaseline(routes,description,policy='strict'){
  await frequencyPlan(checked.routes,description+' · ',true);
  return {routes:checked.routes,issues:checked.issues,stats:{...frequencyPlan.stats,weightedId:frequencyPlan.demandAudit.weightedId,directionIssues:checked.issues}};
 }
-async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss,exactWorkplaces=[],planningAccess=null,existingGraph=null,reference=[],population=new Map()){
+async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss,exactWorkplaces=[],planningAccess=null,existingGraph=null,reference=[],population=new Map(),referenceDemand=null){
  const baseline=await compactBaseline(working,'Sieć robocza – wspólny takt 30 min','working');
  const occupied=Number(occupancy.value)/100;
+ const workingDemand=networkCorridorModel.measured(baseline.routes,{pointKey:stopKey,dist});
  const original=baseline.routes.map(l=>({...l,stops:lineStops(l).slice()})),workingCount=original.length;
  // Keep useful existing through-services as alternatives instead of starting
  // from a clean slate on every run. Do not copy incomplete/manual geometry
@@ -1389,26 +1419,31 @@ async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss
  }
  const referenceCount=original.length-workingCount;
  normalizeBaseStopLayout(original,busGraph.stopCatalogue);
+ await netStage('MILP · największe korytarze: rzeczywisty godzinowy potok i wspólne drogi');
+ const corridors=networkCorridorModel.discover(original,[workingDemand,referenceDemand],{pointKey:stopKey,dist});
+ const corridorRoutes=networkCorridorModel.alternatives(original.map(l=>({...l,hourlyProfile:networkCompactModel.profile(l)})),corridors,{pointKey:stopKey,dist,canReverse:busGraph.canReverse,maxKm:hi,maxAdded:Math.min(250,Math.max(0,2000-original.length))});
+ await netStage('MILP · '+corridors.length+' głównych korytarzy · '+corridorRoutes.length+' wariantów magistral i dowozów');
  await netStage('MILP · budowa linii przelotowych z oszacowaniem taboru i częstotliwości');
  const merged=await networkCompactModel.candidates(original,{
   distance:dist,pointKey:stopKey,route:async(a,b)=>{await generationYield();return busGraph.route(a,b)},canReverse:busGraph.canReverse,
-  preferredKm:mid,maxKm:hi,maxAdded:Math.min(600,1800-original.length),occupancy:occupied,
+  preferredKm:mid,maxKm:hi,maxAdded:Math.max(0,Math.min(600,1800-original.length-corridorRoutes.length)),occupancy:occupied,
   progress:(round,i,n,added)=>netStage('MILP · łączenie odcinków, etap '+round+' · '+added+' wariantów',i,n)
  });
  await netStage('MILP · alternatywy krótkich dowozów i przedłużeń');
  const branches=await networkCompactModel.branchCandidates(merged.original,{
   distance:dist,pointKey:stopKey,route:async(a,b)=>{await generationYield();return busGraph.route(a,b)},
-  preferredKm:mid,maxKm:hi,maxAdded:Math.min(200,2000-original.length-merged.routes.length),occupancy:occupied,
+  preferredKm:mid,maxKm:hi,maxAdded:Math.max(0,Math.min(200,2000-original.length-merged.routes.length-corridorRoutes.length)),occupancy:occupied,
   progress:(i,n,added)=>netStage('MILP · przedłużenia do przystanków dowozowych · '+added+' wariantów',i,n)
  });
- const candidates=[...merged.original,...merged.routes,...branches],planning=[];
- const clean=l=>({path:l.path,km:l.km,stops:l.stops.slice(),tier:l.tier||'peripheral',...(l.circular?{circular:true}:{}),...(l.oneWay?{oneWay:true}:{})});
+ const priced=networkCorridorModel.price([...merged.original,...corridorRoutes,...merged.routes,...branches],corridors,{pointKey:stopKey,dist,occupancy:occupied,estimate:networkCompactModel.estimateService,profile:networkCompactModel.profile});
+ const candidates=priced.routes,planning=[];
+ const clean=l=>({path:l.path,km:l.km,stops:l.stops.slice(),tier:l.tier||'peripheral',...(l.corridorRole?{corridorRole:l.corridorRole,corridorHeadway:l.corridorHeadway||null}:{}),...(l.circular?{circular:true}:{}),...(l.oneWay?{oneWay:true}:{})});
  for(let i=0;i<candidates.length;i++){
   const l=candidates[i],geometry=clean(l),cells=planningAccess?planningAccess.cells(geometry.path,lineStops(geometry)):new Set(stopAccessCells(geometry,reach,points).keys());
   // An overloaded original remains an alternative, but do not assume it
   // has an inexpensive feasible schedule. Merged options must have one.
   const serviceCost=l.service?.cost??(Math.max(1,l.km)*5+100);
-  planning.push({l:geometry,km:l.km,cells,stops:new Set(l.stops.map(j=>stopKey(l.path[j]))),serviceCost});
+  planning.push({l:geometry,km:l.km,cells,stops:new Set(l.stops.map(j=>stopKey(l.path[j]))),serviceCost,corridorRole:l.corridorRole});
   if(i%20===0||i+1===candidates.length)await netStage('MILP · zasięgi wszystkich kandydatów',i+1,candidates.length);
  }
  const protectedPlaces=await slimmingRequiredPlaces(planning.map(p=>p.l),features,'MILP zintegrowany',exactWorkplaces,existingGraph);
@@ -1422,7 +1457,7 @@ async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss
  await netStage('MILP · ochrona zasięgu '+residential.cells+' zamieszkanych pól · '+Math.round(residential.residents)+' mieszkańców');
  const model=networkSelectionModel.build(planning,od,{
   limit:planning.length,preferredKm:mid,costWeight:Math.min(10,Math.max(.1,Number(generationCost.value)||1)),
-  fixedKm:0,transferWeight:.72,compact:true,required,
+  fixedKm:0,transferWeight:.9,compact:true,required,corridors:priced.constraints,
   baselineIds:Array.from({length:workingCount},(_,i)=>i),loss
  });
  if(!model.input.coverage.length)throw Error('Brak relacji w kompletnym modelu MILP');
@@ -1434,11 +1469,11 @@ async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss
  if(!response.ok||!result.ok)throw Error(result.error||'Solver HTTP '+response.status);
  const plan=networkSelectionModel.verify(model,result);
  const chosen=plan.selected.map((i,j)=>({...planning[i].l,name:String(j+1),color:colors[j%colors.length],interval:30,vehicleType:candidates[i].service?.type||'solo'}));
- const selectedMerged=plan.selected.filter(i=>i>=original.length).length,chosenService=plan.selected.map(i=>candidates[i].service).filter(Boolean);
+ const selectedMerged=plan.selected.filter(i=>i>=original.length+corridorRoutes.length).length,chosenService=plan.selected.map(i=>candidates[i].service).filter(Boolean);
  const estimate=chosenService.reduce((n,x)=>({buses:n.buses+x.buses,km:n.km+x.vehicleKm}),{buses:0,km:0});
  const selected=new Set(plan.selected),fallbacks=original.flatMap((l,i)=>selected.has(i)?[]:[{l:planning[i].l,cells:planning[i].cells,boarding:l.dailyBoardings,hourly:candidates[i].hourlyProfile,service:candidates[i].service}]);
  const profiles=new Map(chosen.map((l,j)=>[l.name,candidates[plan.selected[j]].hourlyProfile]));
- return {routes:chosen,fallbacks,profiles,baseline:baseline.stats,report:{...plan,method:'milp',compact:true,workingLines:working.length,workingExcludedDirections:baseline.issues,mergedCandidates:merged.routes.length+branches.length,branchCandidates:branches.length,selectedBranches:plan.selected.filter(i=>candidates[i].branch).length,referenceCandidates:referenceCount,selectedReference:plan.selected.filter(i=>i>=workingCount&&i<original.length).length,selectedMerged,residentialProtection:{cells:residential.cells,residents:residential.residents,groups:residential.groups.length,fixed:residential.fixed},protectedPlaces:names,uncoveredPlaces:protectedPlaces.uncovered,approximatePlaces:protectedPlaces.approximate,minimumPlanningServed:model.input.minServed,estimatedService:estimate,unestimatedRoutes:chosen.length-chosenService.length,lossLimit:loss}};
+ return {routes:chosen,fallbacks,profiles,baseline:baseline.stats,report:{...plan,method:'milp',compact:true,workingLines:working.length,workingExcludedDirections:baseline.issues,mergedCandidates:merged.routes.length+branches.length,branchCandidates:branches.length,selectedBranches:plan.selected.filter(i=>candidates[i].branch).length,corridorCandidates:corridorRoutes.length,selectedCorridorRoutes:plan.selected.filter(i=>candidates[i].corridorRole==='trunk').length,selectedCorridorFeeders:plan.selected.filter(i=>candidates[i].corridorRole==='feeder').length,corridorPlanning:priced.constraints.map((c,i)=>({...c,through:undefined,capacity:undefined,...plan.corridors[i]})),referenceCandidates:referenceCount,selectedReference:plan.selected.filter(i=>i>=workingCount&&i<original.length).length,selectedMerged,residentialProtection:{cells:residential.cells,residents:residential.residents,groups:residential.groups.length,fixed:residential.fixed},protectedPlaces:names,uncoveredPlaces:protectedPlaces.uncovered,approximatePlaces:protectedPlaces.approximate,minimumPlanningServed:model.input.minServed,estimatedService:estimate,unestimatedRoutes:chosen.length-chosenService.length,lossLimit:loss}};
 }
 
 
@@ -1515,7 +1550,7 @@ function protectGenerationAccess(id,p){
  generationProtectedStops.clear();for(const k of generationAccessAnchors.values())generationProtectedStops.add(k);
 }
 const originalProject=lines,oldStats={...frequencyPlan},oldMissed={snapshot:missedSnapshot,flows:missedFlows,historical:showHistoricalMissed,buttonHidden:historicalMissedButton.hidden},oldGeometry=assignmentGeometryCache;
-let compactSaved=false,qualityBaseline=null,referenceRoutes=[],before=null;
+let compactSaved=false,qualityBaseline=null,referenceRoutes=[],referenceDemand=null,before=null;
 let checkpoint=null,recoveryRoutes=null,recoveryCalculated=false,generatorSelection={method:'greedy',requested:generationMode.value};
 const generationWarnings=[];
 const warnGeneration=message=>{if(!generationWarnings.includes(message))generationWarnings.push(message);console.warn(message)};
@@ -1586,20 +1621,31 @@ function indexRoute(l){for(const p of l.path){const k=bucket(p).join(',');if(!ne
 const addRoute=(l,tier,gain)=>{if(l.km<=0||l.km>hi||(!['secondary','peripheral','connector'].includes(tier)&&l.km<lo))return false;const cells=routeCells(l),used=new Set(next.map(l=>String(l.name)));let name=next.length+1;while(used.has(String(name)))name++;const line={path:l.path,km:l.km,name:String(name),color:colors[(name-1)%colors.length],interval:30,demand:gain,tier};next.push(line);indexRoute(line);for(const i of planningAccess.matches(cells))served.add(i)};
 // Extend short OD seeds along road corridors before scoring their demand.
 async function extendSeed(seed){let l=seed;const used=()=>new Set(l.path.map(p=>p.join(',')));for(let step=0;step<2&&l.km<mid;step++){let best=null,score=-Infinity;const occupied=used();for(const reverse of [false,true]){const A=reverse?[...l.path].reverse():l.path,end=A.at(-1),start=A[0];const choices=top.filter(h=>dist(end,h.p)>=Math.max(1,(lo-l.km)*.5)&&dist(end,h.p)<=hi-l.km&&dist(start,h.p)>dist(start,end)).sort((a,b)=>Math.abs(dist(end,a.p)-Math.max(2,mid-l.km))-Math.abs(dist(end,b.p)-Math.max(2,mid-l.km))).slice(0,3);for(const h of choices){await pause();const link=routeDemand([end],demandNodes(h.p));if(!link||l.km+link.km>hi||link.path[0].join(',')!==end.join(',')||link.path.slice(1).some(p=>occupied.has(p.join(','))))continue;const km=l.km+link.km,v=Math.log1p(h.n)-Math.abs(mid-km)*.15;if(v>score){score=v;best={path:A.concat(link.path.slice(1)),km}}}}if(!best)break;l=best}return l}
-const candidates=[],seen=new Set();let tested=0;
-function candidate(a,b){const id=[key(a),key(b)].sort().join('|');if(seen.has(id))return;seen.add(id);if(dist(a,b)>hi)return;let l=routeDemand(demandNodes(a),demandNodes(b));if(!l||l.km<.5||l.km>hi)return;const cells=routeCells(l),matches=planningAccess.matches(cells);if(matches.length)candidates.push({...l,matches})}
-const primary=od.slice(0,600);await netStage('Analiza najważniejszych relacji',0,primary.length);for(const f of primary){candidate(f.a,f.b);if(++tested%5===0||tested===primary.length)await netStage('Analiza najważniejszych relacji',tested,primary.length)}
+const candidates=[],seen=new Set(),routedPrimary=[];let tested=0;
+function candidate(a,b){const id=[key(a),key(b)].sort().join('|');if(seen.has(id))return;seen.add(id);if(dist(a,b)>hi)return;let l=routeDemand(demandNodes(a),demandNodes(b));if(!l||l.km<.5||l.km>hi)return;const cells=routeCells(l),matches=planningAccess.matches(cells);if(matches.length){const route={...l,matches};candidates.push(route);return route}return null}
+const total=od.reduce((n,f)=>n+f.n,0);let direct=0,initialCorridors=null;
+const primary=od.slice(0,600);await netStage('Trasowanie popytu do wykrycia najbardziej obciążonych korytarzy',0,primary.length);
+for(const f of primary){const route=candidate(f.a,f.b);if(compact&&route)routedPrimary.push({route,n:f.n});if(++tested%5===0||tested===primary.length)await netStage('Trasowanie popytu do wykrycia najbardziej obciążonych korytarzy',tested,primary.length)}
+if(compact){
+ initialCorridors=networkCorridorModel.seedPrimary(routedPrimary,{minKm:lo,maxKm:hi,pointKey:stopKey,dist});
+ for(const c of initialCorridors.chosen){
+  if(next.length>=limit)break;
+  const gain=c.route.matches.reduce((n,k)=>n+(served.has(k)?0:od[k].n),0);
+  addRoute(c.route,'main',gain);direct+=gain;const at=candidates.indexOf(c.route);if(at>=0)candidates.splice(at,1);
+  await netStage('Najpierw magistrale · '+next.length+' · potok w próbce '+Math.round(c.peakDaily)+' podróży/dobę');
+ }
+ initialCorridors={lines:next.length,peakDaily:initialCorridors.peakDaily,sampledTrips:initialCorridors.sampledTrips,busyEdges:initialCorridors.busyEdges};
+}
 const major=top.slice(0,60),destinations=top.slice(0,20);let hubDone=0;await netStage('Analiza połączeń między węzłami',0,major.length*destinations.length);for(const a of major){for(const b of destinations){if(a!==b&&dist(a.p,b.p)>=lo*.5)candidate(a.p,b.p);if(++hubDone%5===0||hubDone===major.length*destinations.length)await netStage('Analiza połączeń między węzłami',hubDone,major.length*destinations.length)}}
-const total=od.reduce((n,f)=>n+f.n,0);let direct=0;
 function generatorSummary(){
  if(generatorSelection.method==='milp'){
   const g=generatorSelection;
-  if(g.compact)return 'MILP zintegrowany: '+g.workingLines+' linii roboczych → '+g.selected.length+' wybranych tras (+ '+g.connectors+' łączników), '+g.selectedMerged+' linii scalonych z '+g.mergedCandidates+' wariantów; '+g.protectedPlaces.length+' chronionych miejsc; '+(g.residentialProtection?.cells||0)+' chronionych zamieszkanych pól; '+(g.selectedReference||0)+' tras z aktualnego projektu; '+(g.selectedBranches||0)+' przedłużeń dowozów; '+(g.optimal?'optimum modelu planowania':'rozwiązanie dopuszczalne')+(g.referenceIncompleteDirections?.length?'; baza z przybliżeniem kierunków: '+g.referenceIncompleteDirections.join(', '):'')+(g.workingExcludedDirections?.length?'; odrzucone niepełne kandydatury: '+g.workingExcludedDirections.join(', '):'')+(g.accessRepairs?.length?'; naprawione dojścia: '+g.accessRepairs.map(r=>r.place+' (linia '+r.line+')').join(', '):'')+(g.lostWorkplaces?.length?'; UWAGA – brak dojść do zakładów: '+g.lostWorkplaces.join(', '):'')+(g.lostSettlements?.length?'; UWAGA – brak dojść do miejscowości: '+g.lostSettlements.join(', '):'')+(g.restored?'; przywrócono '+g.restored+' linii po przypisaniu':'')+(g.quality?'; podróże: '+Math.round(g.quality.baseServed)+' → '+Math.round(g.quality.served)+'; bezpośrednio '+(100*g.quality.directShare).toFixed(1)+'%':'');
+  if(g.compact)return 'MILP zintegrowany: '+g.workingLines+' linii roboczych → '+g.selected.length+' wybranych tras (+ '+g.connectors+' łączników), '+g.selectedMerged+' linii scalonych z '+g.mergedCandidates+' wariantów; '+(g.initialCorridors?.lines||0)+' magistral początkowych; '+(g.selectedCorridorRoutes||0)+' linii korytarzowych i '+(g.selectedCorridorFeeders||0)+' dowozów; '+g.protectedPlaces.length+' chronionych miejsc; '+(g.residentialProtection?.cells||0)+' chronionych zamieszkanych pól; '+(g.selectedReference||0)+' tras z aktualnego projektu; '+(g.selectedBranches||0)+' przedłużeń dowozów; '+(g.optimal?'optimum modelu planowania':'rozwiązanie dopuszczalne')+(g.referenceIncompleteDirections?.length?'; baza z przybliżeniem kierunków: '+g.referenceIncompleteDirections.join(', '):'')+(g.workingExcludedDirections?.length?'; odrzucone niepełne kandydatury: '+g.workingExcludedDirections.join(', '):'')+(g.accessRepairs?.length?'; naprawione dojścia: '+g.accessRepairs.map(r=>r.place+' (linia '+r.line+')').join(', '):'')+(g.lostWorkplaces?.length?'; UWAGA – brak dojść do zakładów: '+g.lostWorkplaces.join(', '):'')+(g.lostSettlements?.length?'; UWAGA – brak dojść do miejscowości: '+g.lostSettlements.join(', '):'')+(g.restored?'; przywrócono '+g.restored+' linii po przypisaniu':'')+(g.quality?'; podróże: '+Math.round(g.quality.baseServed)+' → '+Math.round(g.quality.served)+'; bezpośrednio '+(100*g.quality.directShare).toFixed(1)+'%':'');
   return 'Wybór tras MILP: '+g.selected.length+'/'+g.candidates+' kandydatów ('+(g.optimal?'optimum w tolerancji':'rozwiązanie dopuszczalne')+'), potencjał w modelu planowania: '+Math.round(g.direct)+' bezpośrednio, '+Math.round(g.transfer)+' z jedną przesiadką; modelowane '+Math.round(g.modeledDemand)+'/'+Math.round(g.total)+' podróży; pominięte przez limit: '+Math.round(g.omittedDemand)+'; łączniki: '+g.connectors+'; przedłużone dowozy: '+(g.feederExtensions||0);
  }
  return 'Wybór tras: generator zachłanny'+(generatorSelection.reason?' (MILP pominięto: '+generatorSelection.reason+')':'')+'; przedłużone dowozy: '+(generatorSelection.feederExtensions||0);
 }
-if(generationMode.value!=='greedy'){
+if(generationMode.value==='milp-classic'){
  try{
   // Keep the entire pool of feasible long seeds. Enlarge promising short
   // seeds before optimization, so selected geometry matches modeled coverage.
@@ -1712,10 +1758,11 @@ const coveredHomes=new Set();
 if(!next.length)throw Error('Nie udało się utworzyć żadnej linii; sprawdź zakres długości i graf drogowy');before=latestReport||networkReport(originalProject);await netStage('Wspólne przystanki na tych samych ulicach · pierwszeństwo OSM');normalizeBaseStopLayout(next,busGraph.stopCatalogue);await connectGeneratedNetwork(next,lo,hi);synchronizeStops(next);for(const v of settlements){if(settlementCovered(v))continue;await feeder(v.p,v.n,'peripheral');synchronizeStops(next)}const missingSettlements=settlements.filter(v=>!settlementCovered(v)).map(v=>v.name);if(missingSettlements.length)console.warn('Nieobsłużone miejscowości:',missingSettlements);await connectGeneratedNetwork(next,lo,hi);await ensureMajorJobs();await connectGeneratedNetwork(next,lo,hi);
 if(compact){
  const oldMissing=new Set(missingWorkplaces),oldSettlements=new Set(settlements.filter(v=>!settlementCovered(v)).map(v=>v.name));
- if(originalProject.length){const prior=await compactBaseline(originalProject,'Aktualna sieć – wspólny takt 30 min','reference');qualityBaseline=prior.stats;referenceRoutes=prior.routes.map(l=>({...generationGeometry(l),dailyBoardings:l.dailyBoardings,hourly:l.hourly,diag:{hours:l.diag?.hours}}))}
- const selection=await chooseCompactNetwork(next,od,points,reach,poiData.features,mid,hi,compactSettings.loss,majorJobs.map(h=>({p:h.p,label:h.name||h.p.join(', '),max:workplaceReach(h)})),planningAccess,workAccessGraph,referenceRoutes,residentialPopulation);
- referenceRoutes=[];qualityBaseline??=selection.baseline;
- const seed=selection.routes.length;next.splice(0,next.length,...selection.routes);generatorSelection=selection.report;generatorSelection.referenceIncompleteDirections=originalProject.length?(qualityBaseline.directionIssues||[]):[];
+ if(originalProject.length){const prior=await compactBaseline(originalProject,'Aktualna sieć – wspólny takt 30 min','reference');qualityBaseline=prior.stats;referenceDemand=networkCorridorModel.measured(prior.routes,{pointKey:stopKey,dist});referenceRoutes=prior.routes.map(l=>({...generationGeometry(l),dailyBoardings:l.dailyBoardings,hourly:l.hourly,diag:{hours:l.diag?.hours}}))}
+ const selection=await chooseCompactNetwork(next,od,points,reach,poiData.features,mid,hi,compactSettings.loss,majorJobs.map(h=>({p:h.p,label:h.name||h.p.join(', '),max:workplaceReach(h)})),planningAccess,workAccessGraph,referenceRoutes,residentialPopulation,referenceDemand);
+ referenceRoutes=[];referenceDemand=null;qualityBaseline??=selection.baseline;
+ const seed=selection.routes.length;next.splice(0,next.length,...selection.routes);generatorSelection=selection.report;generatorSelection.initialCorridors=initialCorridors;
+ if(generatorSelection.corridorPlanning?.some(c=>c.shortage>.01))warnGeneration('Szacowana pojemność części korytarzy niepotwierdzona; sprawdź raport po przeliczeniu taboru');generatorSelection.referenceIncompleteDirections=originalProject.length?(qualityBaseline.directionIssues||[]):[];
  await connectGeneratedNetwork(next,lo,hi);generatorSelection.connectors=next.length-seed;
  synchronizeStops(next);
  let remaining=selection.fallbacks.slice();const profiles=selection.profiles,repairs=[];
@@ -1812,14 +1859,14 @@ recoveryRoutes=next.map(generationGeometry);
 await saveGeneratedDraft(recoveryRoutes,false);assignmentGeometryCache=null;
 reportGeneratedDraft(recoveryRoutes,false);renderNet();
 generationOutcome(savedGenerationLabel()+' · '+next.length+' linii (projekt tras). Obliczanie częstotliwości…',!generatorSelection.save.serverSaved);
-await netStage('Obliczanie częstotliwości…');const draft=JSON.parse(JSON.stringify(next));await planDirectionalGeometry(draft,{shared:true});for(const l of (compact?[]:draft)){const v=currentDirections(l);if(l.manualDirections||!v?.[0]||!v[1]||l.path.length<4)continue;const gap=dist(l.path[0],l.path.at(-1));if(gap>Math.min(1,l.km*.2))continue;const close=directionGraph.route(l.path.at(-1),l.path[0]);if(!close||close.km>Math.min(2,l.km*.35))continue;const oldStops=lineStops(l).slice();l.path=[...l.path,...close.path.slice(1)];l.km+=close.km;l.circular=true;l.stops=[...oldStops,l.path.length-1];delete l.directionSource;delete l.directionVariants;}await planDirectionalGeometry(draft,{shared:true});await balanceNetwork(draft,{shared:true,review:false});recoveryRoutes=draft;recoveryCalculated=true;await netStage('Usuwanie krótkich linii łamiących prawo Matomiego…');let finalRoutes=draft,removedShort=0;
+await netStage('Obliczanie częstotliwości…');const draft=JSON.parse(JSON.stringify(next));await planDirectionalGeometry(draft,{shared:true});for(const l of (compact?[]:draft)){const v=currentDirections(l);if(l.manualDirections||!v?.[0]||!v[1]||l.path.length<4)continue;const gap=dist(l.path[0],l.path.at(-1));if(gap>Math.min(1,l.km*.2))continue;const close=directionGraph.route(l.path.at(-1),l.path[0]);if(!close||close.km>Math.min(2,l.km*.35))continue;const oldStops=lineStops(l).slice();l.path=[...l.path,...close.path.slice(1)];l.km+=close.km;l.circular=true;l.stops=[...oldStops,l.path.length-1];delete l.directionSource;delete l.directionVariants;}await planDirectionalGeometry(draft,{shared:true});await balanceNetwork(draft,{shared:true,review:false,generationFallback:true});recoveryRoutes=draft;recoveryCalculated=true;await netStage('Usuwanie krótkich linii łamiących prawo Matomiego…');let finalRoutes=draft,removedShort=0;
 if(compact){try{const refinement=await refineGeneratedDraft(draft,hi,mid,qualityBaseline,compactSettings.loss);finalRoutes=refinement.routes;recoveryRoutes=finalRoutes;generatorSelection.refinement=refinement.report;removedShort=draft.length-finalRoutes.length;await netStage(refinement.report.accepted?'MILP · potwierdzono oszczędności i zachowano zasięg':'MILP · zachowano pierwszy wariant po kontroli dowozów')}catch(e){synchronizeStops(draft);generatorSelection.refinement={tested:false,accepted:false,reason:String(e.message||e)};console.warn('Pominięto dodatkową próbę przedłużeń',e)}}
 const short=balanceMode.value!=='legacy'?[]:draft.filter(l=>l.km<2&&violatesMatomi(l)&&!protectedWorkLines.has(String(l.name)));if(short.length){const rejected=new Set(short),trial=draft.filter(l=>!rejected.has(l));if(trial.length&&preservesComponents(networkComponents(draft),networkComponents(trial))){finalRoutes=trial;removedShort=short.length;assignmentGeometryCache=null;await frequencyPlan(finalRoutes)}else{console.warn('Zachowano krótkie linie ze względu na spójność sieci',short.map(l=>l.name))}}let removedEmpty=0;await netStage('Kontrola linii bez pasażerów…');for(const candidate of (balanceMode.value!=='legacy'?[]:removalCandidates(finalRoutes).filter(v=>v.board===0&&v.pop===0&&v.unique===0))){const current=removalCandidates(finalRoutes).find(v=>v.name===candidate.name);if(!current||current.pop!==0||current.unique!==0||protectedWorkLines.has(String(candidate.name)))continue;const trial=finalRoutes.filter(l=>l.name!==candidate.name);if(!trial.length||!preservesComponents(networkComponents(finalRoutes),networkComponents(trial)))continue;finalRoutes=trial;removedEmpty++}if(removedEmpty){assignmentGeometryCache=null;await frequencyPlan(finalRoutes)}const lawful={routes:finalRoutes,merged:0,removed:removedShort+removedEmpty};recoveryRoutes=lawful.routes;coveredHomes.clear();if(!compact)for(const h of eligible)if(lawful.routes.some(l=>nearby(h.p,l.path)))coveredHomes.add(h.k);await netStage('Zapisywanie i rysowanie sieci…');await nameNetworkStops(lawful.routes);const directionalFailures=compact?lawful.routes.filter(l=>{const vs=currentDirections(l);return !vs||vs.length!==(l.circular||l.oneWay?1:2)||vs.some(v=>!v?.path?.length)}).length:await planDirectionalGeometry(lawful.routes);if(directionalFailures)console.warn('Linie bez pełnego przebiegu kierunkowego:',directionalFailures);
 if(directionalFailures)warnGeneration('Niepełne przebiegi kierunkowe: '+directionalFailures+' linii');
 const overloaded=lawful.routes.flatMap(l=>{const t=fleetTypes[l.vehicleType],w=t&&servicePeriodModel.worst(l,t.capacity*Number(occupancy.value)/100);return !t||w?.overloaded?[{line:l.name,peak:w?.peak??null,capacity:w?.capacity??null,hour:w?.hour??null,direction:w?.direction??null}]:[]});
 generatorSelection.validation={directionalFailures,overloaded,capacityConfirmed:!overloaded.length&&!directionalFailures&&frequencyPlan.optimizer?.valid!==false,optimizerRejected:!!frequencyPlan.optimizer?.rejected};
 if(overloaded.length)warnGeneration('Niepotwierdzona pojemność '+overloaded.length+' linii: '+overloaded.map(l=>l.line).join(', '));
-if(frequencyPlan.optimizer?.valid===false)warnGeneration(frequencyPlan.optimizer.rejected?'Plan taborowy MILP odrzucony; zapisano wariant bazowy częstotliwości.':'Plan taborowy MILP ma ostrzeżenia — sprawdź raport pojemności.');
+if(frequencyPlan.optimizer?.valid===false)warnGeneration(frequencyPlan.optimizer.rejected?(frequencyPlan.optimizer.fallbackService?'Plan taborowy MILP odrzucony; zapisano ofertę awaryjną dobraną do godzinowych potoków.':'Plan taborowy MILP odrzucony; zapisano wariant bazowy częstotliwości.'):'Plan taborowy MILP ma ostrzeżenia — sprawdź raport pojemności.');
 // Save the computed network before even computing the optional comparison.
 await netStage('Automatyczny zapis obliczonej sieci…');
 await saveGeneratedDraft(lawful.routes,true);

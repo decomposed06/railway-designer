@@ -6,7 +6,7 @@
 })(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
  const MAX_GROUPS=50000,MAX_REFERENCES=500000,MAX_PAIRS=20000,TRANSFER_OD_LIMIT=2000;
- function build(candidates,od,{limit,preferredKm,costWeight=1,transferWeight=.75,fixedKm=0,compact=false,required=[],baselineIds=null,loss=0}){
+ function build(candidates,od,{limit,preferredKm,costWeight=1,transferWeight=.75,fixedKm=0,compact=false,required=[],baselineIds=null,loss=0,corridors=[]}){
   if(!candidates.length)throw Error('Brak linii kandydujących do MILP');
   const byCell=new Map();
   candidates.forEach((l,i)=>{for(const cell of l.cells){if(!byCell.has(cell))byCell.set(cell,[]);byCell.get(cell).push(i)}});
@@ -15,7 +15,7 @@
   function short(cell){
    if(!shortByCell.has(cell)){
     const all=[...(byCell.get(cell)||[])].sort((a,b)=>(compact?candidates[b].cells.size-candidates[a].cells.size:candidates[a].km-candidates[b].km)||a-b);
-    shortByCell.set(cell,compact&&baselineIds?[...new Set([...all.slice(0,8),...all.filter(i=>baselineSet.has(i)).slice(0,4)])]:all.slice(0,12));
+    shortByCell.set(cell,compact&&baselineIds?[...new Set([...all.slice(0,8),...all.filter(i=>baselineSet.has(i)).slice(0,4),...all.filter(i=>candidates[i].corridorRole).slice(0,6)])]:all.slice(0,12));
    }
    return shortByCell.get(cell);
   }
@@ -38,18 +38,18 @@
    // A transfer is valid in this approximate planning model only where
    // both proposed routes have the same planned stop. The full assignment
    // subsequently uses actual walking network, direction and service.
-   if(transferSearch<(compact?6000:TRANSFER_OD_LIMIT)){
+   if(transferSearch<(compact?60000:TRANSFER_OD_LIMIT)){
     transferSearch++;
     const directIds=new Set(direct),seen=new Set();
     for(const i of short(f.ak))for(const j of short(f.bk)){
      if(i===j||directIds.has(i)||directIds.has(j))continue;
      const k=pairKey(i,j);
      if(seen.has(k)||!canTransfer(i,j))continue;
-     seen.add(k);alternatives.push({k,cost:candidates[i].km+candidates[j].km,baseline:baselineSet.has(i)&&baselineSet.has(j)});
+     seen.add(k);alternatives.push({k,cost:candidates[i].km+candidates[j].km,baseline:baselineSet.has(i)&&baselineSet.has(j),corridor:!!(candidates[i].corridorRole||candidates[j].corridorRole)});
     }
     alternatives.sort((x,y)=>x.cost-y.cost||x.k.localeCompare(y.k));
    }
-   const transfers=[...new Set([...alternatives.slice(0,6),...(compact?alternatives.filter(v=>v.baseline).slice(0,2):[])].map(v=>v.k))].sort();
+   const transfers=[...new Set([...alternatives.slice(0,6),...(compact?[...alternatives.filter(v=>v.baseline).slice(0,2),...alternatives.filter(v=>v.corridor).slice(0,3)]:[])].map(v=>v.k))].sort().filter((k,i,a)=>pairIds.has(k)||pairs.length+a.slice(0,i+1).filter(x=>!pairIds.has(x)).length<=MAX_PAIRS);
    if(!direct.length&&!transfers.length){uncoveredDemand+=f.n;continue}
    const signature=direct.join(',')+'|'+transfers.join(';'),existing=groups.get(signature);
    if(existing){existing[0]+=f.n;modeledDemand+=f.n;continue}
@@ -68,6 +68,7 @@
   if(requiredGroups.length>5000||requiredGroups.reduce((n,g)=>n+g.length,0)>500000)throw Error('Zbyt duży model ochrony dostępności');
   const input={mode:'network-selection',costs:candidates.map(l=>Math.max(.000001,cost(l)*rate)),pairs,coverage,required:requiredGroups,
    maxLines:Math.min(candidates.length,Math.max(1,Math.floor(limit))),transferWeight};
+  if(corridors.length)input.corridors=corridors.map(c=>({capacity:c.capacity,through:c.through,demand:c.peak,target:c.desired,shortageCost:Math.max(3,rate*2),duplicateCost:Math.max(.001,c.km*6*rate)}));
   if(baselineIds){
    const b=new Set(baselineIds),active=pairs.map(([i,j])=>b.has(i)&&b.has(j));
    const baseline=coverage.reduce((n,[w,d,t])=>n+(d.some(i=>b.has(i))||t.some(i=>active[i])?w:0),0);
@@ -86,7 +87,8 @@
   let direct=0,transfer=0;
   for(const [w,d,t] of model.input.coverage){if(d.some(i=>selected.has(i)))direct+=w;else if(t.some(i=>active[i]))transfer+=w}
   if(direct+transfer+Math.max(.001,(model.input.minServed||0)*1e-8)<(model.input.minServed||0))throw Error('MILP naruszył minimalny potencjał obsługi');
-  const cost=ids.reduce((v,i)=>v+model.input.costs[i],0),score=direct+model.input.transferWeight*transfer-cost;
+  const corridorResults=(model.input.corridors||[]).map(c=>{const capacity=c.capacity.reduce((n,[i,v])=>n+(selected.has(i)?v:0),0),lines=c.through.filter(i=>selected.has(i)).length,shortage=Math.max(0,c.demand-capacity),duplicates=Math.max(0,lines-c.target);return {capacity,lines,shortage,duplicates,cost:shortage*c.shortageCost+duplicates*c.duplicateCost}});
+  const cost=ids.reduce((v,i)=>v+model.input.costs[i],0)+corridorResults.reduce((n,c)=>n+c.cost,0),score=direct+model.input.transferWeight*transfer-cost;
   for(const [k,v] of Object.entries({direct,transfer,cost,score})){
    if(!Number.isFinite(result[k])||Math.abs(result[k]-v)>Math.max(.0001,Math.abs(v)*1e-8))
     throw Error('Niezgodny bilans MILP sieci: '+k);
@@ -94,7 +96,7 @@
   return {selected:ids.slice(),direct,transfer,cost,score,optimal:result.optimal===true,
    gap:Number.isFinite(result.gap)?result.gap:null,total:model.total,modeledDemand:model.modeledDemand,
    omittedDemand:model.omittedDemand,uncoveredDemand:model.uncoveredDemand,transferSearch:model.transferSearch,
-   candidates:n,groups:model.input.coverage.length,pairs:model.input.pairs.length};
+   candidates:n,groups:model.input.coverage.length,pairs:model.input.pairs.length,corridors:corridorResults};
  }
  return {build,verify};
 });

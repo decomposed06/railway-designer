@@ -45,6 +45,15 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(r["servicePlans"][0]["mode"],"regular")
         self.assertTrue(all(i==0 or i in solver.TACTS for i in r["servicePlans"][0]["intervals"]))
         self.assertEqual(r["lineBoardings"],[800])
+    def test_trunk_forces_regular_frequent_service(self):
+        d = self.model([[7, 20, [[0, 0, 2]]], [15, 21, [[0, 2, 0]]]])
+        d["maxHeadways"] = [20]
+        r = solver.solve(d)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["servicePlans"][0]["mode"], "regular")
+        self.assertIn(r["servicePlans"][0]["intervals"][1], (10, 20))
+        self.assertEqual(r["lineBoardings"], [41])
+
     def test_shared_flow_preserves_group(self):
         r=solver.solve(self.model([[7,30,[[0,0,2],[1,0,2]]],[7,10,[[0,0,2]]],[15,15,[[1,2,0]]]],lines=2))
         self.assertTrue(r["ok"],r)

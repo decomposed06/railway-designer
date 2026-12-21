@@ -82,6 +82,31 @@ def select_network(data, time_limit=35.):
         row(((n+j, 1.), (a, -1.)), 0.)
         row(((n+j, 1.), (b, -1.)), 0.)
 
+    # Soft corridor capacity and overlap costs: no fixed line-count target.
+    # A shortage or additional through service is possible, but priced.
+    corridor_rows = data.get("corridors", [])
+    if not isinstance(corridor_rows, list) or len(corridor_rows) > 40:
+        raise ValueError("Nieprawidłowe korytarze")
+    corridor_specs = []
+    for c in corridor_rows:
+        demand = number(c["demand"], 0., 1e5)
+        target = c.get("target")
+        if type(target) is not int or not 1 <= target <= 10000:
+            raise ValueError("Nieprawidłowy próg korytarza")
+        shortage_cost = number(c["shortageCost"], 0., 1e6)
+        duplicate_cost = number(c["duplicateCost"], 0., 1e9)
+        capacity = [(idx(i, n), number(v, 0., 1e5)) for i, v in c["capacity"]]
+        through = sorted({idx(i, n) for i in c["through"]})
+        if len(capacity) != len({i for i, _ in capacity}) or len(capacity) > n:
+            raise ValueError("Powtórzona pojemność korytarza")
+        # Bounds are [0,1] in this model; scale continuous slack variables
+        # to a demand unit / route count so the same bounds remain valid.
+        sh = len(objective); objective.append(demand * shortage_cost)
+        row([(i, -v) for i, v in capacity] + [(sh, -demand)], -demand)
+        du = len(objective); objective.append(n * duplicate_cost)
+        row([(i, 1.) for i in through] + [(du, -n)], target)
+        corridor_specs.append((demand, target, shortage_cost, duplicate_cost, capacity, through))
+
     parsed = []
     served_vars = []
     refs = 0
@@ -141,6 +166,9 @@ def select_network(data, time_limit=35.):
     if direct_demand + transfer_demand + max(.001, min_served * 1e-8) < min_served:
         return {"ok": False, "error": "MILP sieci: naruszony minimalny potencjał obsługi"}
     cost = sum(costs[i] for i in selected)
+    for demand, target, sh, du, capacity, through in corridor_specs:
+        cost += sh * max(0., demand-sum(v for i,v in capacity if i in selected))
+        cost += du * max(0, len(selected.intersection(through))-target)
     score = direct_demand + transfer_weight*transfer_demand - cost
     gap = getattr(result, "mip_gap", None)
     return {"ok": True, "selected": sorted(selected), "optimal": result.status == 0,

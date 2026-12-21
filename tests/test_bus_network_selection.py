@@ -75,6 +75,40 @@ class NetworkSelectionTests(unittest.TestCase):
         payload["minServed"] = 50
         self.assertEqual(select_network(payload)["selected"], [0, 1])
 
+    def test_corridor_capacity_soft_penalty_allows_more_routes_when_needed(self):
+        data = {"costs": [10, 10, 10], "pairs": [],
+                "coverage": [[100, [0, 1, 2], []]], "maxLines": 3,
+                "corridors": [{"capacity": [[0, 100], [1, 100], [2, 100]],
+                               "through": [0, 1, 2], "target": 1, "demand": 180,
+                               "shortageCost": 10, "duplicateCost": 5}]}
+        r = select_network(data)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(r["selected"]), 2)
+        self.assertAlmostEqual(r["cost"], 25)
+        data["corridors"][0]["demand"] = 80
+        r = select_network(data)
+        self.assertEqual(len(r["selected"]), 1)
+        data["corridors"][0]["demand"] = 350
+        r = select_network(data)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(r["selected"]), 3)
+        self.assertAlmostEqual(r["cost"], 540)
+
+    def test_thirteen_parallel_routes_can_be_replaced_by_trunk_and_feeders(self):
+        trunk = 13
+        feeders = list(range(14, 27))
+        data = {"costs": [20]*13 + [30] + [2]*13, "pairs": [[trunk, f] for f in feeders],
+                "coverage": [[100, [i], [i]] for i in range(13)],
+                "required": [[i, feeders[i]] for i in range(13)], "maxLines": 27,
+                "minServed": 1300, "transferWeight": .9,
+                "corridors": [{"capacity": [[i, 20] for i in range(13)] + [[trunk, 180]],
+                               "through": list(range(14)), "target": 1, "demand": 180,
+                               "shortageCost": 10, "duplicateCost": 10}]}
+        r = select_network(data)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["selected"], [trunk] + feeders)
+        self.assertEqual(r["direct"] + r["transfer"], 1300)
+
     def test_validation(self):
         with self.assertRaises(ValueError):
             self.solve([1], [[10, [1], []]])

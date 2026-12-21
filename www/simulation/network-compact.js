@@ -24,7 +24,7 @@
  // Price the same two-band regular takt as the scheduled solver. The
  // active hours are an estimate (the exact solver also sees common-line
  // alternatives). Do not use a fictitious independently chosen hourly takt.
- function estimateService(km,hourly,occupancy=.75,{cycleKm=2*km,auto=true,type:lockedType=null}={}){
+ function estimateService(km,hourly,occupancy=.75,{cycleKm=2*km,auto=true,type:lockedType=null,maxHeadway=null}={}){
   if(!Array.isArray(hourly)||hourly.length!==24||hourly.some(x=>!Number.isFinite(x)||x<0)||
     !Number.isFinite(km)||km<=0||!Number.isFinite(cycleKm)||cycleKm<=0||!(occupancy>0&&occupancy<=1))return null;
   const maxPeak=Math.max(...hourly),mask=hourly.map(n=>n<=1e-8?-1:n>=maxPeak*.6?1:0);
@@ -36,7 +36,7 @@
   const allowed=(b,t)=>t!==120||mask.every((v,h)=>v!==b||mask[h-1]===b||mask[h+1]===b);
   for(const [type,capacity,weight] of [['mini',30,.65],['solo',80,1],['articulated',120,1.35]]){
    if(lockedType&&type!==lockedType)continue;
-   const opts=peaks.map((p,b)=>p>0?tacts.filter(t=>allowed(b,t)&&60/t*capacity*occupancy>=p-1e-8):[0]);
+   const opts=peaks.map((p,b)=>p>0?tacts.filter(t=>(!maxHeadway||t<=maxHeadway)&&allowed(b,t)&&60/t*capacity*occupancy>=p-1e-8):[0]);
    for(const base of opts[0])for(const peak of opts[1]){
     if(base&&peak&&peak>base)continue;
     const fast=Math.min(...[base,peak].filter(Boolean));
