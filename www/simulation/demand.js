@@ -35,11 +35,24 @@ function busRoadFactor(tag){
  }
  return {motorway:1,trunk:1,primary:1,secondary:1.05,tertiary:1.15,unclassified:1.5,residential:3,living_street:6,road:4}[tag.highway]||1.2;
 }
+// The same OSM stop vertices must be present in both bus and walking
+// graphs, also when a platform maps to the middle of a long road edge.
+const stopCatalogues=new WeakMap();
+function busStopRoad(f){const t=f.properties?.tags||{};return f.properties?.categories?.includes('road')&&['motorway','trunk','primary','secondary','tertiary','unclassified','residential','living_street','service','motorway_link','trunk_link','primary_link','secondary_link','tertiary_link','road'].includes(t.highway)&&!!busRoadFactor(t)}
+function stopCatalogue(features){
+ if(!stopCatalogues.has(features))stopCatalogues.set(features,networkStopModel.prepare(features,{roadAllowed:busStopRoad}));
+ return stopCatalogues.get(features);
+}
+function withExistingStopVertices(features){
+ const c=stopCatalogue(features),expanded=features.map(f=>{const geometry=c.geometry(f);return geometry===f.geometry?f:{...f,geometry}});
+ stopCatalogues.set(expanded,c);return expanded;
+}
+let generationProtectedStops=null;
 // Undirected road corridor assignment; shared vertices form graph junctions.
 function demandRoadGraph(features,bus=false,directed=false){
- const nodes=[],ids=new Map(),bins=new Map(),edges=[];
+ const nodes=[],ids=new Map(),bins=new Map(),edges=[],catalog=bus?stopCatalogue(features):null;
  function node(p){const k=p.join(',');if(ids.has(k))return ids.get(k);const i=nodes.length;ids.set(k,i);nodes.push({p:[p[1],p[0]],adj:[]});const b=key(nodes[i].p);if(!bins.has(b))bins.set(b,[]);bins.get(b).push(i);return i}
- for(const f of features){if(!f.properties.categories.includes('road'))continue;const tag=f.properties.tags||{};if(!['motorway','trunk','primary','secondary','tertiary','unclassified','residential','living_street','service','motorway_link','trunk_link','primary_link','secondary_link','tertiary_link','road'].includes(tag.highway))continue;const factor=bus?busRoadFactor(tag):1;if(!factor)continue;const g=f.geometry;for(const line of g.type==='LineString'?[g.coordinates]:g.type==='MultiLineString'?g.coordinates:[]){for(let j=1;j<line.length;j++){const a=node(line[j-1]),b=node(line[j]);if(a===b)continue;const km=dist(nodes[a].p,nodes[b].p),serviceKm=bus&&tag.highway==='service'?km:0,w=km*factor,i=edges.length;if(!serviceKm){nodes[a].normalRoad=true;nodes[b].normalRoad=true}edges.push({a,b,serviceKm});const raw=String(tag['oneway:bus']??tag['oneway:psv']??tag.oneway??((['roundabout','circular'].includes(tag.junction)||tag.highway==='motorway')?'yes':'no')).trim().toLowerCase();if(!directed||raw!=='-1')nodes[a].adj.push([b,w,i]);if(!directed||!['yes','1','true'].includes(raw))nodes[b].adj.push([a,w,i])}}}
+ for(const f of features){if(!f.properties.categories.includes('road'))continue;const tag=f.properties.tags||{};if(!['motorway','trunk','primary','secondary','tertiary','unclassified','residential','living_street','service','motorway_link','trunk_link','primary_link','secondary_link','tertiary_link','road'].includes(tag.highway))continue;const factor=bus?busRoadFactor(tag):1;if(!factor)continue;const g=catalog?catalog.geometry(f):f.geometry;for(const line of g.type==='LineString'?[g.coordinates]:g.type==='MultiLineString'?g.coordinates:[]){for(let j=1;j<line.length;j++){const a=node(line[j-1]),b=node(line[j]);if(a===b)continue;const km=dist(nodes[a].p,nodes[b].p),serviceKm=bus&&tag.highway==='service'?km:0,w=km*factor,i=edges.length;if(!serviceKm){nodes[a].normalRoad=true;nodes[b].normalRoad=true}edges.push({a,b,serviceKm});const raw=String(tag['oneway:bus']??tag['oneway:psv']??tag.oneway??((['roundabout','circular'].includes(tag.junction)||tag.highway==='motorway')?'yes':'no')).trim().toLowerCase();if(!directed||raw!=='-1')nodes[a].adj.push([b,w,i]);if(!directed||!['yes','1','true'].includes(raw))nodes[b].adj.push([a,w,i])}}}
  const weak=directed?Array.from({length:nodes.length},()=>[]):null;if(weak)for(const {a,b} of edges){weak[a].push([b]);weak[b].push([a])}const component=new Int32Array(nodes.length);component.fill(-1);const sizes=[];for(let i=0;i<nodes.length;i++){if(component[i]>=0)continue;const id=sizes.length,q=[i];component[i]=id;for(let j=0;j<q.length;j++)for(const [v] of (weak?weak[q[j]]:nodes[q[j]].adj))if(component[v]<0){component[v]=id;q.push(v)}sizes.push(q.length)}const main=sizes.indexOf(Math.max(...sizes));const snaps=new Map();function snap(p){const k=p.join(',');if(snaps.has(k))return snaps.get(k);const exact=ids.get([p[1],p[0]].join(','));if(exact!==undefined&&component[exact]===main){snaps.set(k,exact);return exact}const [x,y]=cell(p);let best=-1,d=Infinity;for(let i=-10;i<=10;i++)for(let j=-10;j<=10;j++)for(const n of bins.get([x+i,y+j].join(','))||[]){if(component[n]!==main)continue;const z=dist(p,nodes[n].p);if(z<d){best=n;d=z}}if(d>1)best=-1;snaps.set(k,best);return best}
  function assign(flows,focusEdge=null){const groups=new Map(),loads=new Map(),relations=[],originals=new Map(),indexed=focusEdge==='index',routeIndex=new Map();let missed=0;for(const f of flows){const a=snap(f.a),b=snap(f.b);if(a<0||b<0){missed+=f.n;continue}if(!groups.has(a))groups.set(a,new Map());const g=groups.get(a);g.set(b,(g.get(b)||0)+f.n);if(focusEdge!==null){const k=a+','+b;let list=originals.get(k);if(!list)originals.set(k,list=[]);list.push(f)}}
  for(const [a,targets] of groups){const d=new Float64Array(nodes.length);d.fill(Infinity);d[a]=0;const prev=new Int32Array(nodes.length);prev.fill(-1);const heap=[];function push(v){let i=heap.length;heap.push(v);while(i){const p=(i-1)>>1;if(heap[p][0]<=v[0])break;heap[i]=heap[p];i=p}heap[i]=v}function pop(){const top=heap[0],v=heap.pop();if(heap.length){let i=0;while(i*2+1<heap.length){let j=i*2+1;if(j+1<heap.length&&heap[j+1][0]<heap[j][0])j++;if(heap[j][0]>=v[0])break;heap[i]=heap[j];i=j}heap[i]=v}return top}push([0,a]);let left=targets.size;while(heap.length&&left){const [w,u]=pop();if(w!==d[u])continue;if(targets.has(u))left--;for(const [v,c,e] of nodes[u].adj){if(w+c<d[v]){d[v]=w+c;prev[v]=e;push([d[v],v])}}}for(const [b,n] of targets){if(!Number.isFinite(d[b])){missed+=n;continue}let u=b,hit=false;const path=focusEdge===null?null:[nodes[b].p],edgeIds=indexed?[]:null;while(u!==a){const e=prev[u];if(e<0)break;if(focusEdge===null||indexed)loads.set(e,(loads.get(e)||0)+n);else if(e===focusEdge)hit=true;if(indexed)edgeIds.push(e);const edge=edges[e];u=edge.a===u?edge.b:edge.a;if(path)path.push(nodes[u].p)}if(indexed&&edgeIds.length){const id=relations.length;relations.push({edgeIds:Int32Array.from(edgeIds),n,flows:originals.get(a+','+b)});for(const e of edgeIds){let list=routeIndex.get(e);if(!list)routeIndex.set(e,list=[]);list.push(id)}}else if(hit)relations.push({path:path.reverse(),n,flows:originals.get(a+','+b)})}}
@@ -56,7 +69,10 @@ function demandRoadGraph(features,bus=false,directed=false){
    const node=nodes[n],k=node.normalRoad?0:1,d=dist(p,node.p);
    if(d<=max&&d<distance[k]&&(!accept||accept(node.p))){best[k]=n;distance[k]=d}
   }
-  const result=best.filter(n=>n>=0).map(n=>nodes[n].p);
+  const existing=catalog?catalog.nearby(p,max,q=>{const id=ids.get([q[1],q[0]].join(','));return id!==undefined&&component[id]===main&&(!accept||accept(q))}).slice(0,2):[];
+  // A real stop inside the permitted walking radius comes first. The
+  // nearest ordinary/service-road nodes remain fallbacks for gaps.
+  const result=[...new Map([...existing,...best.filter(n=>n>=0).map(n=>nodes[n].p)].map(q=>[stopKey(q),q])).values()];
   if(!accept)preferredCache.set(cacheKey,result);
   return result;
  }
@@ -97,9 +113,9 @@ function demandRoadGraph(features,bus=false,directed=false){
   for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)for(const n of bins.get([x+i,y+j].join(','))||[]){
    if(n===exact||component[n]!==main||!nodes[n].normalRoad)continue;
    const q=nodes[n].p,delta=dist(p,q);if(delta>radius||!nodes[n].adj.some(([v])=>along(q,nodes[v].p)>.35))continue;
-   found.push({n,delta});
+   found.push({n,delta,existing:catalog?.catalogue.has(stopKey(q))||false});
   }
-  found.sort((a,b)=>a.delta-b.delta||a.n-b.n);
+  found.sort((a,b)=>Number(b.existing)-Number(a.existing)||a.delta-b.delta||a.n-b.n);
   const selected=[];for(const {n} of found){if(selected.some(q=>dist(q,nodes[n].p)<.025))continue;selected.push(nodes[n].p);if(selected.length===2)break}
   return [...(exact<0?[]:[nodes[exact].p]),...selected];
  }
@@ -124,7 +140,7 @@ function demandRoadGraph(features,bus=false,directed=false){
  const u=ids.get([p[1],p[0]].join(',')),q=path[i-1],v=ids.get([q[1],q[0]].join(','));
  return u!==undefined&&v!==undefined&&nodes[u].adj.some(edge=>edge[0]===v);
  });
- return {assign,route,preferredPoints,canReverse,recoverDirectionalStops,features,routeStats:routeCache.stats,routeManual:(a,b)=>route(a,b,true),snapPoint:p=>{const i=snap(p);return i<0?null:nodes[i].p},inspect:p=>{const i=snap(p);return i<0?'brak węzła głównej sieci w promieniu 1 km':'węzeł '+dist(p,nodes[i].p).toFixed(3)+' km od punktu'}}
+ return {assign,route,preferredPoints,canReverse,recoverDirectionalStops,features,stopCatalogue:catalog,routeStats:routeCache.stats,routeManual:(a,b)=>route(a,b,true),snapPoint:p=>{const i=snap(p);return i<0?null:nodes[i].p},inspect:p=>{const i=snap(p);return i<0?'brak węzła głównej sieci w promieniu 1 km':'węzeł '+dist(p,nodes[i].p).toFixed(3)+' km od punktu'}}
 }
 
 const demandPane=map.getPane('demandFlows')||map.createPane('demandFlows');demandPane.style.zIndex='350';demandPane.style.pointerEvents='none';const canvas=L.canvas({padding:.3,pane:'demandFlows'}),layer=L.layerGroup().addTo(map);const showFlows=document.createElement('input');showFlows.type='checkbox';showFlows.checked=true;const showLabel=document.createElement('label');showLabel.append(showFlows,' Pokaż potoki');const flowToggle=L.layerGroup().addTo(map);layerControl.addOverlay(flowToggle,'Potoki podróży');flowToggle.on('add remove',()=>{showFlows.checked=map.hasLayer(flowToggle);demandPane.style.display=(showFlows.checked||manualFocus)?'':'none'});let flows=[];let demandGenerationParameters=null;let workDemandVersion=0;let poiDiagnostics={};let poiCalculatedAt=null;let workSummary='';let networkFeatures=[];let residentialHubs=[];
@@ -140,18 +156,79 @@ const network=document.createElement('section');network.innerHTML='<h2>Projekt s
 const make=(tag,label)=>{const e=document.createElement(tag);if(label)e.textContent=label;network.append(e);return e};
 const exportDemand=make('button','Eksport potoków do analizy (JSON)');exportDemand.onclick=async()=>{if(!flows.length){status.textContent='Najpierw wygeneruj podróże';return}exportDemand.disabled=true;const snapshot=flows;try{const header={version:2,region:'wałbrzysko-świdnicki',coordinateOrder:'lat,lon',scope:'all-day, all purposes, all region',workDemandVersion,modeShare:Number(modeShare.value),dynamicShare:dynamicShare.checked,travellerWeights:travellerWeights(),travellerComposition:travellerComposition(),poiDiagnostics,parameters:Object.fromEntries(Object.entries(inputs).map(([k,i])=>[k,Number(i.value)])),totalTrips:snapshot.reduce((a,f)=>a+Number(f.n),0),roadSegments:null,missedRoadTrips:null,residentialHubs,lines};const parts=[JSON.stringify(header).slice(0,-1)+',"od":['];for(let i=0;i<snapshot.length;i+=2000){status.textContent='Eksport potoków: '+Math.min(snapshot.length,i+2000)+' / '+snapshot.length;parts.push((i?',':'')+JSON.stringify(snapshot.slice(i,i+2000)).slice(1,-1));await new Promise(r=>setTimeout(r,0))}parts.push(']}');const url=URL.createObjectURL(new Blob(parts,{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='potoki-walbrzych-swidnica.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);status.textContent='Eksport: '+snapshot.length+' relacji godzinowych (bez ponownego trasowania drogowego)'}catch(e){status.textContent='Błąd eksportu: '+e.message}finally{exportDemand.disabled=false}};
 const count=make('input');count.type='number';count.min=1;count.max=200;count.value=12;count.hidden=true;
-const generate=make('button','Zaproponuj sieć');async function nameNetworkStops(snapshot,targets=snapshot){synchronizeStops(snapshot);const positions=l=>[...lineStops(l).map(i=>l.path[i]),...(currentDirections(l)||[]).flatMap(v=>v?.stopPositions||v?.stops||[])];const names=new Map();for(const l of snapshot)for(const i of lineStops(l))if(l.stopNames?.[i])names.set(stopKey(l.path[i]),l.stopNames[i]);for(const l of snapshot)for(const [k,n] of Object.entries(l.directionStopNames||{}))if(n&&!names.has(k))names.set(k,n);const missing=new Map();for(const l of targets)for(const p of positions(l))if(!names.has(stopKey(p)))missing.set(stopKey(p),p);const places=[],bins=new Map(),step=.005;const bucket=(p)=>[Math.floor(p[0]/step),Math.floor(p[1]/step)];const wanted=new Set();for(const p of missing.values()){const [x,y]=bucket(p);for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)wanted.add((x+dx)+','+(y+dy))}const features=missing.size?await cachedNetworkFeatures():[];for(const f of features){const t=f.properties?.tags||{},g=f.geometry;if(!t.name||!g)continue;if(g.type==='Point'&&['city','town','village','hamlet','suburb','locality'].includes(t.place))places.push({p:[g.coordinates[1],g.coordinates[0]],name:t.name});if(!t.highway)continue;for(const coords of g.type==='LineString'?[g.coordinates]:g.type==='MultiLineString'?g.coordinates:[]){for(let j=1;j<coords.length;j++){const a=[coords[j-1][1],coords[j-1][0]],b=[coords[j][1],coords[j][0]],lo=bucket([Math.min(a[0],b[0]),Math.min(a[1],b[1])]),hi=bucket([Math.max(a[0],b[0]),Math.max(a[1],b[1])]);const seg={a,b,name:t.name};for(let x=lo[0];x<=hi[0];x++)for(let y=lo[1];y<=hi[1];y++){const k=x+','+y;if(!wanted.has(k))continue;if(!bins.has(k))bins.set(k,[]);bins.get(k).push(seg)}}}}
+const generate=make('button','Zaproponuj sieć');async function nameNetworkStops(snapshot,targets=snapshot){synchronizeStops(snapshot);const catalog=stopCatalogue(await cachedNetworkFeatures()).catalogue;const positions=l=>[...lineStops(l).map(i=>l.path[i]),...(currentDirections(l)||[]).flatMap(v=>v?.stopPositions||v?.stops||[])];const names=new Map();for(const l of snapshot)for(const i of lineStops(l))if(l.stopNames?.[i])names.set(stopKey(l.path[i]),l.stopNames[i]);for(const l of snapshot)for(const [k,n] of Object.entries(l.directionStopNames||{}))if(n&&!names.has(k))names.set(k,n);const missing=new Map();for(const l of targets)for(const p of positions(l)){const k=stopKey(p),actual=catalog.get(k)?.name;if(actual)names.set(k,actual);else if(!names.has(k))missing.set(k,p)}const places=[],bins=new Map(),step=.005;const bucket=(p)=>[Math.floor(p[0]/step),Math.floor(p[1]/step)];const wanted=new Set();for(const p of missing.values()){const [x,y]=bucket(p);for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)wanted.add((x+dx)+','+(y+dy))}const features=missing.size?await cachedNetworkFeatures():[];for(const f of features){const t=f.properties?.tags||{},g=f.geometry;if(!t.name||!g)continue;if(g.type==='Point'&&['city','town','village','hamlet','suburb','locality'].includes(t.place))places.push({p:[g.coordinates[1],g.coordinates[0]],name:t.name});if(!t.highway)continue;for(const coords of g.type==='LineString'?[g.coordinates]:g.type==='MultiLineString'?g.coordinates:[]){for(let j=1;j<coords.length;j++){const a=[coords[j-1][1],coords[j-1][0]],b=[coords[j][1],coords[j][0]],lo=bucket([Math.min(a[0],b[0]),Math.min(a[1],b[1])]),hi=bucket([Math.max(a[0],b[0]),Math.max(a[1],b[1])]);const seg={a,b,name:t.name};for(let x=lo[0];x<=hi[0];x++)for(let y=lo[1];y<=hi[1];y++){const k=x+','+y;if(!wanted.has(k))continue;if(!bins.has(k))bins.set(k,[]);bins.get(k).push(seg)}}}}
 let count=0;for(const [k,p] of missing){let place='',pd=5;for(const f of places){const d=dist(p,f.p);if(d<pd){pd=d;place=f.name}}let street='',sd=.12;const [x,y]=bucket(p);for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(const f of bins.get((x+dx)+','+(y+dy))||[]){const ax=(f.a[0]-p[0])*111,ay=(f.a[1]-p[1])*70,bx=(f.b[0]-f.a[0])*111,by=(f.b[1]-f.a[1])*70,t=Math.max(0,Math.min(1,-(ax*bx+ay*by)/Math.max(1e-12,bx*bx+by*by))),d=Math.hypot(ax+t*bx,ay+t*by);if(d<sd){sd=d;street=f.name}}const name=[place,street].filter(Boolean).join(' – ');if(name){names.set(k,name);count++}}
 
-for(const l of targets){l.directionStopNames={...l.directionStopNames};for(const p of positions(l)){const k=stopKey(p);if(names.has(k))l.directionStopNames[k]=names.get(k)}l.stopNames={...l.stopNames};for(const i of lineStops(l)){const name=names.get(stopKey(l.path[i]));if(name&&!l.stopNames[i])l.stopNames[i]=name}}return count;}
-async function planDirectionalGeometry(routes,{reference=false}={}){
- const features=await cachedNetworkFeatures();if(directionGraph?.features!==features)directionGraph=busGraph?.features===features?busGraph:demandRoadGraph(features,true,true);synchronizeStops(routes);let failed=0;
+for(const l of targets){l.directionStopNames={...l.directionStopNames};for(const p of positions(l)){const k=stopKey(p);if(names.has(k))l.directionStopNames[k]=names.get(k)}l.stopNames={...l.stopNames};for(const i of lineStops(l)){const name=names.get(stopKey(l.path[i]));if(name&&(!l.stopNames[i]||catalog.get(stopKey(l.path[i]))?.name))l.stopNames[i]=name}}return count;}
+function stopLayoutSignature(l){return 'shared-v1:'+lineStops(l).join(',')}
+function positionIndices(path,positions){
+ const out=[];let from=0;
+ for(const p of positions){const k=stopKey(p);let i=from;while(i<path.length&&stopKey(path[i])!==k)i++;if(i===path.length)i=-1;
+  if(i<0&&out.length&&stopKey(path[out.at(-1)])===k)i=out.at(-1);
+  if(i<0)return null;out.push(i);from=Math.min(path.length,i+1)}
+ return [...new Set([0,...out,path.length-1])].sort((a,b)=>a-b);
+}
+function sharedStopNames(l,oldNames,catalog){
+ l.stopNames={};l.directionStopNames={};
+ for(const v of currentDirections(l)||[])if(v)for(const p of v.stopPositions||v.stops||[]){const k=stopKey(p),name=catalog.get(k)?.name||oldNames.get(k);if(name)l.directionStopNames[k]=name}
+ for(const i of l.stops){const k=stopKey(l.path[i]),name=catalog.get(k)?.name||oldNames.get(k);if(name){l.stopNames[i]=name;l.directionStopNames[k]=name}}
+}
+function normalizeBaseStopLayout(routes,catalog,keep=generationProtectedStops||new Set()){
+ synchronizeStops(routes);
+ const entries=routes.map(l=>({path:l.path,stops:lineStops(l).slice(),locked:!!l.manualDirections,excluded:new Set(l.excludedStops||[])}));
+ const r=networkStopModel.unify(entries,catalog.catalogue,{keep,shift:.15,dist});
+ routes.forEach((l,i)=>{if(entries[i].locked)return;const next=r.stops[i];if(next.join(',')!==entries[i].stops.join(',')){l.stops=next;delete l.sharedStopPlan;delete l.directionSource;delete l.directionVariants}});
+ synchronizeStops(routes);return r;
+}
+// Normalize the actual driven paths, not the historic forward-stop list.
+// Each direction is processed independently and only on its own road edges.
+function normalizeDirectionalStopLayout(routes,catalog,{keep=generationProtectedStops||new Set()}={}){
+ synchronizeStops(routes);const entries=[],owners=[];
+ for(const l of routes){
+  const vs=currentDirections(l),expected=l.circular||l.oneWay?1:2;
+  if(!vs||vs.length!==expected||vs.some(v=>!v?.path?.length))continue;
+  const oldNames=new Map(Object.entries(l.directionStopNames||{}));for(const i of lineStops(l))if(l.stopNames?.[i])oldNames.set(stopKey(l.path[i]),l.stopNames[i]);
+  const pending=[];
+  for(const [d,v] of vs.entries()){
+   const path=l.manualDirections?v.path:catalog.expand(v.path);
+   const stops=positionIndices(path,v.stopPositions||v.stops||[]);
+   if(!stops){pending.length=0;break}
+   pending.push({entry:{path,stops,locked:!!l.manualDirections,excluded:new Set(l.excludedStops||[])},owner:{l,d,v,oldNames}});
+  }
+  for(const {entry,owner} of pending){entries.push(entry);owners.push(owner)}
+ }
+ // Explicitly edited directions provide stop anchors but are not changed.
+ // For an already saved project, keep its existing stops unless a nearby
+ // replacement lies on every relevant route; protected sites stay pinned.
+ const r=networkStopModel.unify(entries,catalog.catalogue,{keep,shift:.15,dist});
+ const changed=new Set();
+ for(const [i,e] of entries.entries()){
+  if(e.locked)continue;
+  const {l,d,v}=owners[i],indices=r.stops[i],positions=indices.map(j=>e.path[j]),km=[0];
+  for(let j=1;j<e.path.length;j++)km.push(km.at(-1)+dist(e.path[j-1],e.path[j]));
+  const next={...v,path:e.path,km:km.at(-1),stops:positions,stopPositions:positions,stopKm:indices.map(j=>km[j])};
+  l.directionVariants[d]=next;
+  if(d===0){l.path=e.path;l.km=next.km;l.stops=indices;delete l.waypoints}
+  changed.add(l);
+ }
+ for(const l of changed){
+  l.directionSource=JSON.stringify(l.path);
+  sharedStopNames(l,owners.find(o=>o.l===l).oldNames,catalog.catalogue);
+  l.sharedStopPlan='shared-v1:'+l.stops.join(',');
+ }
+ synchronizeStops(routes);return {...r,lines:changed.size,skipped:routes.length-changed.size};
+}
+async function planDirectionalGeometry(routes,{reference=false,shared=false}={}){
+ const features=await cachedNetworkFeatures();if(directionGraph?.features!==features)directionGraph=busGraph?.features===features?busGraph:demandRoadGraph(features,true,true);synchronizeStops(routes);let failed=0,needsShared=false;
  for(let j=0;j<routes.length;j++){const l=routes[j],saved=currentDirections(l),expected=l.circular||l.oneWay?1:2;
  // A historical comparison uses the saved geometry where available, including
  // the old assignment fallback for incomplete directions. Do not repair or
  // overwrite a manually edited route merely to compute the reference.
  if(reference&&saved?.length===expected){if(!saved.every(Boolean))failed++;continue}
+ if(saved?.length===expected&&saved.every(Boolean)&&l.sharedStopPlan===stopLayoutSignature(l))continue;
+ if(!l.manualDirections)needsShared=true;
  if(l.manualDirections){if(saved?.length===expected&&saved.every(Boolean))continue;if(reference){failed++;continue}throw Error('Niepełny zapis ręcznej trasy linii '+l.name+' – automatyczne nadpisanie zablokowane');}const indices=lineStops(l),points=indices.map(i=>l.path[i]);const variants=[];for(const seq of (l.circular||l.oneWay?[points]:[points,[...points].reverse()])){const path=[],stopKm=[0],stopPositions=[];let km=0,valid=true;for(let i=1;i<seq.length;i++){if(stopKey(seq[i-1])===stopKey(seq[i])){stopKm.push(km);stopPositions.push(stopPositions.at(-1)||seq[i]);continue;}const r=directionGraph.route(seq[i-1],seq[i]);if(!r?.path?.length||(path.length&&dist(path.at(-1),r.path[0])>.001)){valid=false;break}if(!path.length)stopPositions.push(r.path[0]);path.push(...(path.length?r.path.slice(1):r.path));km+=r.km;stopKm.push(km);stopPositions.push(r.path.at(-1))}variants.push(valid&&path.length>1?{path,km,stopKm,stops:seq,stopPositions}:null)}if(variants.length===2&&variants.every(Boolean)){for(let i=0;i<2;i++){if(variants[i].km>variants[1-i].km*1.5+2){variants[i]=directionGraph.recoverDirectionalStops(variants[i].stops,variants[i]);}}}l.directionVariants=variants;l.directionSource=JSON.stringify(l.path);if(variants.some(v=>!v))failed++;if(j%5===0)await netStage('Wyznaczanie kierunków jazdy: '+(j+1)+' / '+routes.length);}
+ if(shared&&needsShared)normalizeDirectionalStopLayout(routes,stopCatalogue(features));
  return failed;
 }
 function currentDirections(l){return l.directionSource===JSON.stringify(l.path)&&Array.isArray(l.directionVariants)?l.directionVariants:null;}
@@ -329,7 +406,7 @@ async function editRoute(line,isNew=false){requireEdit();if(generate.disabled||o
  function add(e){if(controls.getAttribute('aria-busy')==='true')return;const p=[e.latlng.lat,e.latlng.lng];if(isNew){points.push(p);cached.push(null)}else{points.splice(points.length-1,0,p);cached.splice(points.length-3,1,null,null)}dirty=true;rebuild()}
  if(isNew){const undo=button('Cofnij ostatni punkt');undo.onclick=()=>{points.pop();cached.pop();rebuild()}}controls.focus({preventScroll:true});controls.scrollIntoView({block:'start'});map.on('click',add);save.onclick=async()=>{if(!preview||generate.disabled||optimizingAll||save.disabled)return;const cursor=document.body.style.cursor,mapCursor=map.getContainer().style.cursor;const blockers=[...controls.querySelectorAll('button,select,input')].map(el=>[el,el.disabled]);for(const [el] of blockers)el.disabled=true;document.body.style.cursor=map.getContainer().style.cursor='wait';const tick=netStage;controls.setAttribute('aria-busy','true');try{await tick('Przeliczanie trasy…');drafts[dir]={points,cached,preview};if(isNew&&drafts.length===2){for(let d=0;d<2;d++){if(!drafts[d].points.length&&drafts[1-d].points.length>=2){drafts[d]={points:[...drafts[1-d].points].reverse().map(p=>p.slice()),cached:[],preview:null}}}}const variants=[];for(let d=0;d<drafts.length;d++){const p=drafts[d].points;const path=[],stopKm=[0],stopPositions=[];let km=0;for(let i=1;i<p.length;i++){await tick('Przeliczanie kierunku '+(d+1),i,p.length-1);const r=drafts[d].cached[i-1]||busGraph.routeManual(p[i-1],p[i]);if(!r?.path?.length){msg.textContent='Brak legalnego przebiegu kierunku '+(d+1);alert(msg.textContent);return}if(!path.length)stopPositions.push(r.path[0]);path.push(...(path.length?r.path.slice(1):r.path));km+=r.km;stopKm.push(km);stopPositions.push(r.path.at(-1))}if(path.length<2){msg.textContent='Uzupełnij oba kierunki';alert(msg.textContent);return}variants.push({path,km,stopKm,stopPositions,stops:p})}const f=variants[0],stops=[];let from=0;for(const p of f.stopPositions){const i=f.path.findIndex((q,j)=>j>=from&&stopKey(q)===stopKey(p));if(i<0)throw Error('Nie można zapisać przystanku na trasie');stops.push(i);from=i}stops[stops.length-1]=f.path.length-1;const updated={...line,path:f.path,km:f.km,stops:[...new Set(stops)].sort((a,b)=>a-b),waypoints:drafts[0].points,directionVariants:variants,directionSource:JSON.stringify(f.path),manualDirections:true,excludedStops:(line.excludedStops||[]).filter(k=>!f.stopPositions.some(p=>stopKey(p)===k)),demand:null};delete updated.stopCounts;delete updated.directionResults;delete updated.diag;delete updated.loads;delete updated.servicePlan;updated.stopNames={};updated.directionStopNames={};for(const [d,v] of variants.entries()){for(const [j,p] of v.stopPositions.entries()){const original=drafts[d].points[j],k=stopKey(p);const name=line.directionStopNames?.[k]||namedStops.get(k)||(original&&dist(original,p)<.03?names.get(original):null);if(name){updated.directionStopNames[k]=name;if(d===0&&stops[j]!=null)updated.stopNames[stops[j]]=name}}}delete updated.dailyBoardings;delete updated.peak;delete updated.hourly;delete updated.buses;await tick('Zapisywanie trasy…');try{if(!isNew&&!lines.includes(line))throw Error('Sieć zmieniła się podczas edycji. Otwórz edytor ponownie.');const next=isNew?[...lines,updated]:lines.map(l=>l===line?updated:l);await nameNetworkStops(next,[updated]);if(!await persistNetwork(next))throw Error('Serwer nie potwierdził zapisu trasy');lines=next;assignmentGeometryCache=null;optimizationBackup=null;undoOptimize.disabled=true;if(isNew)minDemand.value=0;close();await tick('Odświeżanie mapy…');renderNet();status.textContent='Zapisano trasę. Wyniki symulacji wymagają aktualizacji – użyj przycisku Przelicz zapotrzebowanie i tabor całej sieci.'}catch(e){msg.textContent='Błąd zapisu: '+e.message}}catch(e){msg.textContent='Błąd przeliczania: '+e.message}finally{controls.removeAttribute('aria-busy');netProgress.hidden=netProgressText.hidden=true;document.body.style.cursor=cursor;map.getContainer().style.cursor=mapCursor;for(const [el,disabled] of blockers)el.disabled=disabled}};rebuild();
 }
-const newLine=make('button','Dodaj nową linię');newLine.onclick=async()=>{if(generate.disabled||activeEditor)return;const name=prompt('Numer nowej linii',String(Math.max(0,...lines.map(l=>Number(l.name)||0))+1))?.trim();if(!name)return;if(lines.some(l=>l.name===name)){status.textContent='Numer linii już istnieje';return}newLine.disabled=true;try{if(!busGraph){const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);networkFeatures=(await response.json()).features;busGraph=demandRoadGraph(networkFeatures,true,true)}await editRoute({name,color:colors[lines.length%colors.length],tier:'secondary',interval:30,path:[],km:0},true)}catch(e){status.textContent=e.message}finally{newLine.disabled=false}};
+const newLine=make('button','Dodaj nową linię');newLine.onclick=async()=>{if(generate.disabled||activeEditor)return;const name=prompt('Numer nowej linii',String(Math.max(0,...lines.map(l=>Number(l.name)||0))+1))?.trim();if(!name)return;if(lines.some(l=>l.name===name)){status.textContent='Numer linii już istnieje';return}newLine.disabled=true;try{if(!busGraph){const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);networkFeatures=withExistingStopVertices((await response.json()).features);busGraph=demandRoadGraph(networkFeatures,true,true)}await editRoute({name,color:colors[lines.length%colors.length],tier:'secondary',interval:30,path:[],km:0},true)}catch(e){status.textContent=e.message}finally{newLine.disabled=false}};
 const minKm=make('input');minKm.type='number';minKm.min=1;minKm.value=8;make('span',' Min. km');
 const preferredKm=make('input');preferredKm.type='number';preferredKm.min=1;preferredKm.value=15;make('span',' Preferowane km');
 const maxKm=make('input');maxKm.type='number';maxKm.min=1;maxKm.value=40;make('span',' Maks. km');
@@ -388,7 +465,7 @@ const slimButton=make('button','Odchudź sieć (MILP)');slimButton.onclick=()=>s
 
 let previousReport=null,latestReport=null;
 const reportButton=make('button','Raport i statystyki sieci');
-async function cachedNetworkFeatures(){if(networkFeatures.length)return networkFeatures;const r=await fetch('/api/walbrzych.php');if(!r.ok)throw Error('OSM HTTP '+r.status+' /api/walbrzych.php');const d=await r.json();networkFeatures=d.features;return networkFeatures;}
+async function cachedNetworkFeatures(){if(networkFeatures.length)return networkFeatures;const r=await fetch('/api/walbrzych.php');if(!r.ok)throw Error('OSM HTTP '+r.status+' /api/walbrzych.php');const d=await r.json();networkFeatures=withExistingStopVertices(d.features);return networkFeatures;}
 let connectedComponentsCache=null;
 async function connectedComponents(routes,withLinks=false){
  synchronizeStops(routes);const plans=routes.map(l=>{const path=lineStops(l).map(i=>l.path[i]);return {l:{path},stops:path.map((_,i)=>i)}}),features=await cachedNetworkFeatures(),signature=JSON.stringify(plans.map(p=>p.l.path));
@@ -446,6 +523,41 @@ optimizeStopsButton.onclick=async()=>{
  if(!confirm('Przystanki: '+stops.size+' → '+kept.size+'. Usunąć '+removed.length+' przystanków? Zastąpimy je pobliskimi przystankami na tych samych trasach. Zapiszemy kopię projektu.'))return;
  downloadNetworkProject();for(const l of draft)for(const k of ['stopCounts','dailyBoardings','hourly','peak','diag','loads'])delete l[k];await persistNetwork(draft);lines=draft;assignmentGeometryCache=null;optimizationBackup=null;undoOptimize.disabled=true;previousReport=latestReport;latestReport=networkReport(lines);saveSettings();renderNet();status.textContent='Usunięto '+removed.length+' przystanków. Przelicz częstotliwości i pasażerów.';
  }catch(e){alert('Optymalizacja przystanków: '+e.message)}finally{optimizeStopsButton.disabled=generate.disabled=recalcFreq.disabled=false}
+};
+
+const unifyStopsButton=make('button','Ujednolić przystanki (istniejące OSM)');unifyStopsButton.hidden=!canEdit;
+unifyStopsButton.onclick=async()=>{
+ if(!canEdit||!lines.length||generate.disabled||recalcFreq.disabled||pendingNetworkSaves||!serverReady||serverFailed||activeEditor||optimizingAll){alert('Wczytaj sieć i zakończ trwające obliczenia lub edycję.');return}
+ const original=lines;unifyStopsButton.disabled=optimizeStopsButton.disabled=generate.disabled=recalcFreq.disabled=slimButton.disabled=true;
+ try{
+  await netStage('Wspólne przystanki · dane istniejących przystanków OSM');
+  const features=await cachedNetworkFeatures(),catalog=stopCatalogue(features),keep=new Set(),existing=coverageStops(original);
+  // Pin access to important generators when moving synthetic stops.
+  const places=[...mandatory.map(v=>v.p),...Object.values(poiDiagnostics).filter(v=>v.position&&(v.workersDeclared>=50||v.studentsDeclared>=50||v.railAssigned>0||v.kind==='hospital')).map(v=>v.position)];
+  for(const f of features){const t=f.properties?.tags||{};if(f.geometry?.type==='Point'&&['city','town','village','hamlet','suburb'].includes(t.place))places.push(center(f))}
+  for(const p of places){let best=null,d=.75;for(const [k,q] of existing){const z=dist(p,q);if(z<d){best=k;d=z}}if(best)keep.add(best)}
+  const draft=original.map(l=>({...generationGeometry(l),interval:l.interval,servicePlan:structuredClone(l.servicePlan)}));
+  const result=normalizeDirectionalStopLayout(draft,catalog,{keep});
+  if(!result.added&&!result.removed){alert('Wspólne przystanki są już ujednolicone. Istniejące przystanki OSM: '+result.existing);return}
+  await nameNetworkStops(draft);
+  // Two multi-source walking searches; no full passenger assignment.
+  let accessInfo='';
+  if(residentialHubs.length){
+   await netStage('Wspólne przystanki · kontrola dojść pieszych');
+   const walking=walkingAccessModel(),graph=await buildCoverageGraph(features,await loadWalkingElevation());
+   const before=await graph.distances(activeCoverageStops(original).values(),walking.max),after=await graph.distances(activeCoverageStops(draft).values(),walking.max);
+   let gain=0,loss=0;for(const h of residentialHubs){const snap=graph.snap(h.p,.15),a=coverageFactor(snap,before,walking),b=coverageFactor(snap,after,walking);if(b>0&&!a)gain+=h.n;if(a>0&&!b)loss+=h.n}
+   accessInfo='\nZmiana zasięgu pieszego: +'+Math.round(gain)+' / −'+Math.round(loss)+' mieszkańców.'+(loss>0?' UWAGA: część zasięgu ulegnie pogorszeniu.':'');
+  }
+  const message='Lokalizacje przystanków: '+result.before+' → '+result.after+' (w tym '+result.existing+' istniejących OSM).\nDodane postoje na liniach/kierunkach: '+result.added+'; zastąpione wcześniejsze postoje: '+result.removed+'.'+(result.skipped?'\nPominięte linie ręczne lub niepełne: '+result.skipped+'.':'')+accessInfo+'\nPrzebiegi drogowe i takty pozostaną bez zmian; po zapisie przelicz częstotliwości. Zapiszemy kopię dotychczasowego projektu.';
+  if(!await reviewNetworkVariant({title:'Wspólne przystanki',info:message,rows:[['Lokalizacje',result.before+' → '+result.after],['Istniejące OSM',String(result.existing)],['Nowe postoje',String(result.added)],['Zastąpione postoje',String(result.removed)]],download:()=>downloadNetworkSnapshot(draft,latestReport,networkReport(draft),null,'wariant-wspolnych-przystankow')}))return;
+  if(lines!==original)throw Error('Projekt zmienił się podczas analizy');
+  downloadNetworkProject();
+  if(!await persistNetwork(draft))throw Error('Serwer nie potwierdził zapisu');
+  lines=draft;assignmentGeometryCache=null;assignmentAccessCache=null;optimizationBackup=original;undoOptimize.disabled=false;
+  previousReport=latestReport;latestReport=networkReport(lines);latestReport.commonStops={...result,stops:undefined,matchedOSM:catalog.matched,importedOSM:catalog.imported};
+  saveSettings();renderNet();status.textContent='Wspólne przystanki: '+result.before+' → '+result.after+'; istniejące OSM: '+result.existing+'. Przelicz częstotliwości.';
+ }catch(e){console.error(e);alert('Ujednolicanie przystanków: '+e.message)}finally{unifyStopsButton.disabled=optimizeStopsButton.disabled=generate.disabled=recalcFreq.disabled=slimButton.disabled=false;netProgress.hidden=netProgressText.hidden=true}
 };
 
 const projectExport=make('button','Zapisz projekt sieci (JSON)'),projectImport=make('button','Wczytaj projekt sieci (JSON)');
@@ -531,7 +643,11 @@ function baseLineStops(l){
  const cached=automaticStops.get(path);if(cached?.sig===sig)return cached.out;
  const {reach,scores:scoreMemo}=automaticStopContext,km=[0],scores=[];for(let i=1;i<path.length;i++)km.push(km[i-1]+dist(path[i-1],path[i]));
  for(const p of path){const [x,y]=cell(p);scores.push(scoreMemo.get(x+','+y,()=>{let score=0;for(let dx=-3;dx<=3;dx++)for(let dy=-3;dy<=3;dy++){const n=stopDemandBins.get([x+dx,y+dy].join(','))||0;score+=n/(1+dx*dx+dy*dy)}return score},()=>1))}
- const out=[0];let last=0;while(last<path.length-1){const spacing=Math.max(.35,Math.min(1.2,reach(path[last])*1.2));if(km.at(-1)-km[last]<=spacing*1.25)break;let best=-1,value=-Infinity;for(let i=last+1;i<path.length-1;i++){const gap=km[i]-km[last];if(gap>spacing*1.3&&best>=0)break;if(gap<spacing)continue;if(km.at(-1)-km[i]<spacing*.8)break;if(scores[i]<5)continue;const v=Math.log1p(scores[i])-2*Math.abs(gap-spacing)/spacing;if(v>value){best=i;value=v}}if(best<0)break;out.push(best);last=best}out.push(path.length-1);automaticStops.set(path,{sig,out});return out;
+ const out=[0];let last=0;while(last<path.length-1){const spacing=Math.max(.35,Math.min(1.2,reach(path[last])*1.2));if(km.at(-1)-km[last]<=spacing*1.25)break;let best=-1,value=-Infinity;for(let i=last+1;i<path.length-1;i++){const gap=km[i]-km[last];if(gap>spacing*1.3&&best>=0)break;if(gap<spacing)continue;if(km.at(-1)-km[i]<spacing*.8)break;if(scores[i]<5)continue;const v=Math.log1p(scores[i])-2*Math.abs(gap-spacing)/spacing;if(v>value){best=i;value=v}}if(best<0)break;out.push(best);last=best}out.push(path.length-1);
+ const real=networkStopModel.realIndices(path,busGraph?.stopCatalogue?.catalogue);
+ // Do not create a theoretical stop a few metres from an existing one.
+ const preferred=[...new Set([...out.filter(i=>i===0||i===path.length-1||!real.some(j=>Math.abs(km[i]-km[j])<=.15)),...real])].sort((a,b)=>a-b);
+ automaticStops.set(path,{sig,out:preferred});return preferred;
 }
 const stopKey=p=>p.map(x=>x.toFixed(5)).join(',');
 let sharedStopIndex=new WeakMap();
@@ -797,11 +913,11 @@ function corridorTrial(routes){
 async function balanceNetworkLegacy(routes){frequencyPlan.optimizer=null;await planDirectionalGeometry(routes);await prepareMatomiGraph();for(const l of routes){delete l.servicePlan;l.interval=30}const signature=()=>JSON.stringify(routes.map(l=>[l.interval,l.vehicleType]));const seen=new Set([signature()]);let missed=0;const history=[];const record=(label,before)=>{history.push({label,rows:routes.map((l,j)=>({name:l.name,boarding:l.dailyBoardings,peak:l.peak,intervalBefore:before[j],interval:l.interval,type:l.vehicleType,profile:(()=>{const {parts,...p}=corridorProfile(l);return p})()}))});frequencyPlan.iterations=history;console.table(history.at(-1).rows);const pre=document.createElement('pre');pre.textContent=history.map(h=>h.label+'\n'+h.rows.map(r=>r.name+': '+r.boarding+' pas. · szczyt '+r.peak+' · '+r.intervalBefore+' → '+r.interval+' min · '+r.type).join('\n')).join('\n\n');assignmentProfileBody.append(pre)};for(let i=1;i<=5;i++){const before=signature(),intervals=routes.map(l=>l.interval);missed=await frequencyPlan(routes,'Iteracja '+i+'/5 · ',i<=2);record('Iteracja '+i,intervals);if(i===1){frequencyPlan.sharedDemand=sharedDemandMatrix(routes);console.info('Macierz popytu odcinkowego przy 30 min',frequencyPlan.sharedDemand.length,'odcinków');}if(i<=2)continue;const after=signature();if(after===before){frequencyPlan.summary+=' · stabilizacja po '+i+' iteracjach';break}if(seen.has(after))break;seen.add(after)}missed=await frequencyPlan(routes,'Weryfikacja końcowa · ',true);record('Weryfikacja końcowa',routes.map(l=>l.interval));const candidate=corridorTrial(routes);if(candidate){const snapshot=routes.map(l=>({interval:l.interval,vehicleType:l.vehicleType})),baseMissed=missed,baseCost=routes.reduce((n,l)=>n+l.buses*(1+.25*fleetTypes[l.vehicleType].cost)+cycleKm(l)*60/l.interval*fleetTypes[l.vehicleType].cost/25,0),baseBoard=routes.reduce((n,l)=>n+l.dailyBoardings,0);const a=routes[candidate.i],b=routes[candidate.k];a.interval=candidate.nextA;b.interval=candidate.nextB;missed=await frequencyPlan(routes,'Próba korytarzowa · ',true);const cost=routes.reduce((n,l)=>n+l.buses*(1+.25*fleetTypes[l.vehicleType].cost)+cycleKm(l)*60/l.interval*fleetTypes[l.vehicleType].cost/25,0);const feasible=routes.every(l=>l.peak<=60/l.interval*fleetTypes[l.vehicleType].capacity*Number(occupancy.value)/100||l!==a&&l!==b);record('Próba korytarzowa '+a.name+' / '+b.name,snapshot.map(x=>x.interval));if(!feasible||cost>baseCost||missed>baseMissed){routes.forEach((l,i)=>Object.assign(l,snapshot[i]));missed=await frequencyPlan(routes,'Odrzucono próbę · ',true);record('Odrzucono próbę',snapshot.map(x=>x.interval))}}const overloaded=routes.filter(l=>l.peak>60/l.interval*(fleetTypes[l.vehicleType]?.capacity||0)*Number(occupancy.value)/100).length;frequencyPlan.summary+=' · brak pełnej stabilizacji; linie powyżej docelowego napełnienia: '+overloaded;return missed}
 // Joint discrete service optimization. One baseline assignment + one independent
 // verification; the mathematical solver does not reroute the network repeatedly.
-async function balanceNetwork(routes,{review=true}={}){
- if(balanceMode.value==='legacy')return balanceNetworkLegacy(routes);
+async function balanceNetwork(routes,{review=true,shared=false}={}){
+ if(balanceMode.value==='legacy'){if(shared)await planDirectionalGeometry(routes,{shared:true});return balanceNetworkLegacy(routes)}
  const variable=balanceMode.value==='periods',frozen=balanceMode.value!=='joint-recheck';
  frequencyPlan.optimizer=null;frequencyPlan.iterations=[];frequencyPlan.sharedDemand=null;frequencyPlan.solverInput=null;
- await planDirectionalGeometry(routes);
+ await planDirectionalGeometry(routes,{shared});
  
  const intervalList=servicePeriodModel.TACTS,occ=Number(occupancy.value)/100;
  const options=routes.map(l=>{const km=cycleKm(l),cycle=km/25*60+10,choices=[];for(const [type,t] of Object.entries(fleetTypes)){if(l.vehicleMode&&l.vehicleMode!=='auto'&&l.vehicleMode!==type)continue;for(const interval of intervalList){
@@ -1228,7 +1344,7 @@ function generationGeometry(l){
 }
 async function compactBaseline(routes,description,policy='strict'){
  const draft=routes.map(generationGeometry);
- await planDirectionalGeometry(draft,{reference:policy==='reference'});
+ await planDirectionalGeometry(draft,{reference:policy==='reference',shared:policy!=='reference'});
  let checked;try{checked=networkCompactModel.directionalRoutes(draft,currentDirections,policy)}
  catch(e){throw Error(description+': '+e.message)}
  if(checked.issues.length){
@@ -1250,9 +1366,12 @@ async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss
  for(const l of reference){
   const vs=currentDirections(l),k=signature(l);
   if(l.manualDirections||!vs?.length||vs.some(v=>!v)||seen.has(k)||l.km>hi||original.length>=1200)continue;
-  seen.add(k);original.push({...l,stops:lineStops(l).slice()});
+  const path=busGraph.stopCatalogue.expand(l.path),stops=positionIndices(path,lineStops(l).map(i=>l.path[i]));
+  if(!stops)continue;
+  seen.add(k);original.push({...l,path,stops});
  }
  const referenceCount=original.length-workingCount;
+ normalizeBaseStopLayout(original,busGraph.stopCatalogue);
  await netStage('MILP · budowa linii przelotowych z oszacowaniem taboru i częstotliwości');
  const merged=await networkCompactModel.candidates(original,{
   distance:dist,pointKey:stopKey,route:async(a,b)=>{await generationYield();return busGraph.route(a,b)},canReverse:busGraph.canReverse,
@@ -1354,7 +1473,7 @@ async function refineGeneratedDraft(base,maxKm,preferredKm,qualityBaseline,loss)
  try{
   await netStage('MILP · jedna próba ponownego doboru taboru dla '+trial.length+' linii');
   assignmentGeometryCache=null;assignmentAccessCache=null;
-  await balanceNetwork(trial,{review:false});
+  await balanceNetwork(trial,{review:false,shared:true});
   const totals=slimmingTotals(trial),stats={...frequencyPlan.stats,weightedId:frequencyPlan.demandAudit?.weightedId};
   const quality=networkCompactModel.verifyQuality(qualityBaseline,stats,loss);
   report.after={lines:totals.lines,buses:totals.buses,km:totals.km,cost:totals.cost,served:stats.served};
@@ -1369,9 +1488,10 @@ async function refineGeneratedDraft(base,maxKm,preferredKm,qualityBaseline,loss)
 
 const generationProfileBox=document.createElement('details'),generationProfileBody=document.createElement('pre');generationProfileBox.hidden=true;generationProfileBox.append(Object.assign(document.createElement('summary'),{textContent:'Czas etapów generowania sieci'}),generationProfileBody);progressDock.append(generationProfileBox);generationProfileBody.style.whiteSpace='pre-wrap';let generationTiming=null;const generationYield=networkPerformance.createYielder();
 const netProgress=document.createElement('progress'),netProgressText=document.createElement('div');netProgress.style.width='100%';netProgress.hidden=netProgressText.hidden=true;const netOutcome=document.createElement('p');netOutcome.hidden=true;progressDock.append(netProgressText,netProgress,netOutcome);const netStage=async(label,n,total)=>{if(generationTiming)generationTiming.stage(label);netProgress.hidden=netProgressText.hidden=false;netProgressText.textContent=label+(total?' — '+n+' / '+total+' ('+Math.round(100*n/total)+'%)':'')+(generationTiming?' · czas '+Math.round(generationTiming.elapsed())+' s':'');if(total){netProgress.max=total;netProgress.value=n}else netProgress.removeAttribute('value');if(generationTiming)await generationYield();else await new Promise(r=>setTimeout(r,20))};
-generate.onclick=async()=>{if(workDemandVersion!==workDemandModel.VERSION&&flows.length){status.textContent='Najpierw wygeneruj podróże ponownie (nowy model przedszkoli i pracy).';alert(status.textContent);return}if(!flows.length){status.textContent='Najpierw wygeneruj podróże';alert(status.textContent);return}if(!busGraph){generate.disabled=true;status.textContent='Wczytywanie dróg…';try{await netStage('Wczytywanie dróg…');const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);const osm=await response.json();networkFeatures=osm.features;await netStage('Budowanie grafu autobusowego…');busGraph=demandRoadGraph(osm.features,true,true)}catch(e){status.textContent='Błąd wczytywania dróg: '+e.message;alert(status.textContent);return}finally{generate.disabled=false;netProgress.hidden=netProgressText.hidden=true}}const lo=Number(minKm.value),mid=Number(preferredKm.value),hi=Number(maxKm.value);if(!(lo>0&&lo<=mid&&mid<=hi)){status.textContent='Sprawdź zakres długości';return}if(lines.length&&!confirm('Zastąpić aktualny projekt?'))return;
+generate.onclick=async()=>{if(workDemandVersion!==workDemandModel.VERSION&&flows.length){status.textContent='Najpierw wygeneruj podróże ponownie (nowy model przedszkoli i pracy).';alert(status.textContent);return}if(!flows.length){status.textContent='Najpierw wygeneruj podróże';alert(status.textContent);return}if(!busGraph){generate.disabled=true;status.textContent='Wczytywanie dróg…';try{await netStage('Wczytywanie dróg…');const response=await fetch('/api/walbrzych.php');if(!response.ok)throw Error('HTTP '+response.status);const osm=await response.json();networkFeatures=withExistingStopVertices(osm.features);await netStage('Budowanie grafu autobusowego…');busGraph=demandRoadGraph(networkFeatures,true,true)}catch(e){status.textContent='Błąd wczytywania dróg: '+e.message;alert(status.textContent);return}finally{generate.disabled=false;netProgress.hidden=netProgressText.hidden=true}}const lo=Number(minKm.value),mid=Number(preferredKm.value),hi=Number(maxKm.value);if(!(lo>0&&lo<=mid&&mid<=hi)){status.textContent='Sprawdź zakres długości';return}if(lines.length&&!confirm('Zastąpić aktualny projekt?'))return;
 const compact=generationMode.value==='milp';let compactSettings=null;
 try{if(compact)compactSettings=networkCompactModel.settings(generationLoss.value)}catch(e){status.textContent=e.message;alert(e.message);return}
+generationProtectedStops=new Set();
 const originalProject=lines,oldStats={...frequencyPlan},oldMissed={snapshot:missedSnapshot,flows:missedFlows,historical:showHistoricalMissed,buttonHidden:historicalMissedButton.hidden},oldGeometry=assignmentGeometryCache;
 let compactSaved=false,qualityBaseline=null,referenceRoutes=[];
 const controls=compact?[...new Set([recalcFreq,slimButton,run,...Object.values(settingControls)])]:[],oldDisabled=controls.map(i=>i.disabled);
@@ -1523,8 +1643,8 @@ async function ensureMajorJobs(addMissing=true,repairTarget=null){
  for(const h of majorJobs){await netStage('Obsługa zakładu: '+(h.name||'miejsca pracy'),++k,majorJobs.length);
   const max=workplaceReach(h),ds=await workAccessGraph.distances([h.p],max,()=>true,.15);
   const walk=p=>{const s=workAccessGraph.snap(p,.075);return s&&ds?ds[s[0]]+s[1]:Infinity};
-  let nearest=null,best=Infinity;
-  function check(){nearest=null;best=Infinity;synchronizeStops(next);for(const l of next){for(const i of lineStops(l)){const p=l.path[i];if(dist(h.p,p)>max)continue;const d=walk(p);if(d<=max&&d<best){best=d;nearest=l}}}}
+  let nearest=null,nearestPoint=null,best=Infinity;
+  function check(){nearest=null;nearestPoint=null;best=Infinity;synchronizeStops(next);for(const l of next){for(const i of lineStops(l)){const p=l.path[i];if(dist(h.p,p)>max)continue;const d=walk(p);if(d<=max&&d<best){best=d;nearest=l;nearestPoint=p}}}}
   check();
   if(!nearest){
    let candidate=null,vertex=-1,distance=Infinity;
@@ -1533,18 +1653,18 @@ async function ensureMajorJobs(addMissing=true,repairTarget=null){
   }
   if(!nearest&&repairTarget){await repairTarget(h,p=>dist(h.p,p)<=max&&walk(p)<=max,max);check()}
   if(!nearest&&addMissing&&next.length<limit){await feeder(h.p,h.n,'secondary',p=>walk(p)<=max,max);check()}
-  if(nearest)protectedWorkLines.add(String(nearest.name));else missingWorkplaces.push(h.name||h.p.join(', '));
+  if(nearest){protectedWorkLines.add(String(nearest.name));if(nearestPoint)generationProtectedStops?.add(stopKey(nearestPoint))}else missingWorkplaces.push(h.name||h.p.join(', '));
  }
 }
 await ensureMajorJobs();
 // Named settlements are independent coverage targets, not individual high-demand cells.
 const settlements=[];for(const f of poiData.features){const t=f.properties?.tags||{};if(f.geometry?.type!=='Point'||!t.name||!['village','hamlet','town','suburb'].includes(t.place))continue;const p=center(f);if(!p)continue;const homes=residentialHubs.filter(h=>dist(h.p,p)<=1);const population=homes.reduce((n,h)=>n+h.n,0);settlements.push({p,name:t.name,n:population,homes})}
-settlements.sort((a,b)=>b.n-a.n);const settlementCovered=v=>next.some(l=>lineStops(l).some(i=>dist(v.p,l.path[i])<=reach(v.p)));
+settlements.sort((a,b)=>b.n-a.n);const settlementCovered=v=>{let best=null,d=Infinity;for(const l of next)for(const i of lineStops(l)){const p=l.path[i],z=dist(v.p,p);if(z<d&&z<=reach(v.p)){d=z;best=p}}if(best)generationProtectedStops?.add(stopKey(best));return !!best};
 let settlementDone=0;for(const v of settlements){await netStage('Obsługa miejscowości: '+v.name,++settlementDone,settlements.length);synchronizeStops(next);if(settlementCovered(v))continue;let ok=await feeder(v.p,v.n,'peripheral');if(!ok)for(const h of v.homes.sort((a,b)=>b.n-a.n).slice(0,8)){if(await feeder(h.p,v.n,'peripheral'))break}}
 await netStage('Obsługa celów podróży',0,workplaces.length);let jobDone=0;for(const h of workplaces){if(h.strongWork)continue;if(next.length>=limit)break;await netStage('Obsługa celów podróży',++jobDone,workplaces.length);if(!workplaceCovered(h))await feeder(h.p,h.n,'secondary')}
 const peripheral=[...top.slice(0,600),...eligible].sort((a,b)=>b.n-a.n);let checked=0;for(const a of peripheral){if(++checked%10===0||checked===peripheral.length)await netStage('Linie peryferyjne',checked,peripheral.length);if(next.length>=limit)break;if(next.some(l=>baseLineStops(l).some(i=>dist(a.p,l.path[i])<=reach(a.p))))continue;await feeder(a.p,a.n,'peripheral')}
 const coveredHomes=new Set();
-if(!next.length)throw Error('Nie udało się utworzyć żadnej linii; sprawdź zakres długości i graf drogowy');const before=latestReport||networkReport(lines);await netStage('Zapisywanie projektu tras przed przypisaniem pasażerów…');await netStage('Optymalizacja rozmieszczenia przystanków…');const optimizedStops=await thinNetworkStops(next,.35);next.splice(0,next.length,...optimizedStops.draft);await connectGeneratedNetwork(next,lo,hi);synchronizeStops(next);for(const v of settlements){if(settlementCovered(v))continue;await feeder(v.p,v.n,'peripheral');synchronizeStops(next)}const missingSettlements=settlements.filter(v=>!settlementCovered(v)).map(v=>v.name);if(missingSettlements.length)console.warn('Nieobsłużone miejscowości:',missingSettlements);await connectGeneratedNetwork(next,lo,hi);await ensureMajorJobs();await connectGeneratedNetwork(next,lo,hi);
+if(!next.length)throw Error('Nie udało się utworzyć żadnej linii; sprawdź zakres długości i graf drogowy');const before=latestReport||networkReport(lines);await netStage('Zapisywanie projektu tras przed przypisaniem pasażerów…');await netStage('Wspólne przystanki na tych samych ulicach · pierwszeństwo OSM');normalizeBaseStopLayout(next,busGraph.stopCatalogue);await connectGeneratedNetwork(next,lo,hi);synchronizeStops(next);for(const v of settlements){if(settlementCovered(v))continue;await feeder(v.p,v.n,'peripheral');synchronizeStops(next)}const missingSettlements=settlements.filter(v=>!settlementCovered(v)).map(v=>v.name);if(missingSettlements.length)console.warn('Nieobsłużone miejscowości:',missingSettlements);await connectGeneratedNetwork(next,lo,hi);await ensureMajorJobs();await connectGeneratedNetwork(next,lo,hi);
 if(compact){
  const oldMissing=new Set(missingWorkplaces),oldSettlements=new Set(settlements.filter(v=>!settlementCovered(v)).map(v=>v.name));
  if(originalProject.length){const prior=await compactBaseline(originalProject,'Aktualna sieć – wspólny takt 30 min','reference');qualityBaseline=prior.stats;referenceRoutes=prior.routes.map(l=>({...generationGeometry(l),dailyBoardings:l.dailyBoardings,hourly:l.hourly,diag:{hours:l.diag?.hours}}))}
@@ -1657,19 +1777,21 @@ if(compact){
  await netStage(generatorSummary());
 }
 workAccessGraph=null;if(!compact){await netStage('Nazewnictwo przystanków…');await nameNetworkStops(next)}
-const initialFailures=await planDirectionalGeometry(next);
+const initialFailures=await planDirectionalGeometry(next,{shared:true});
 if(compact&&initialFailures)throw Error('Brak legalnego przebiegu obu kierunków dla '+initialFailures+' wybranych linii');
 if(!compact){
  if(!await persistNetwork(next))throw Error('Serwer nie potwierdził zapisu projektu tras');
  lines=next;assignmentGeometryCache=null;previousReport=before;latestReport=networkReport(next);latestReport.generator=generatorSelection;saveSettings();renderNet();
 }
-status.textContent=(compact?'Weryfikacja ':'Zapisano ')+next.length+' linii. Obliczanie częstotliwości…';await netStage(status.textContent);const draft=JSON.parse(JSON.stringify(next));await planDirectionalGeometry(draft);for(const l of (compact?[]:draft)){const v=currentDirections(l);if(l.manualDirections||!v?.[0]||!v[1]||l.path.length<4)continue;const gap=dist(l.path[0],l.path.at(-1));if(gap>Math.min(1,l.km*.2))continue;const close=directionGraph.route(l.path.at(-1),l.path[0]);if(!close||close.km>Math.min(2,l.km*.35))continue;const oldStops=lineStops(l).slice();l.path=[...l.path,...close.path.slice(1)];l.km+=close.km;l.circular=true;l.stops=[...oldStops,l.path.length-1];delete l.directionSource;delete l.directionVariants;}await planDirectionalGeometry(draft);await balanceNetwork(draft);await netStage('Usuwanie krótkich linii łamiących prawo Matomiego…');let finalRoutes=draft,removedShort=0;
+status.textContent=(compact?'Weryfikacja ':'Zapisano ')+next.length+' linii. Obliczanie częstotliwości…';await netStage(status.textContent);const draft=JSON.parse(JSON.stringify(next));await planDirectionalGeometry(draft,{shared:true});for(const l of (compact?[]:draft)){const v=currentDirections(l);if(l.manualDirections||!v?.[0]||!v[1]||l.path.length<4)continue;const gap=dist(l.path[0],l.path.at(-1));if(gap>Math.min(1,l.km*.2))continue;const close=directionGraph.route(l.path.at(-1),l.path[0]);if(!close||close.km>Math.min(2,l.km*.35))continue;const oldStops=lineStops(l).slice();l.path=[...l.path,...close.path.slice(1)];l.km+=close.km;l.circular=true;l.stops=[...oldStops,l.path.length-1];delete l.directionSource;delete l.directionVariants;}await planDirectionalGeometry(draft,{shared:true});await balanceNetwork(draft,{shared:true});await netStage('Usuwanie krótkich linii łamiących prawo Matomiego…');let finalRoutes=draft,removedShort=0;
 if(compact){try{const refinement=await refineGeneratedDraft(draft,hi,mid,qualityBaseline,compactSettings.loss);finalRoutes=refinement.routes;generatorSelection.refinement=refinement.report;removedShort=draft.length-finalRoutes.length;await netStage(refinement.report.accepted?'MILP · potwierdzono oszczędności i zachowano zasięg':'MILP · zachowano pierwszy wariant po kontroli dowozów')}catch(e){synchronizeStops(draft);generatorSelection.refinement={tested:false,accepted:false,reason:String(e.message||e)};console.warn('Pominięto dodatkową próbę przedłużeń',e)}}
 const short=balanceMode.value!=='legacy'?[]:draft.filter(l=>l.km<2&&violatesMatomi(l)&&!protectedWorkLines.has(String(l.name)));if(short.length){const rejected=new Set(short),trial=draft.filter(l=>!rejected.has(l));if(trial.length&&preservesComponents(networkComponents(draft),networkComponents(trial))){finalRoutes=trial;removedShort=short.length;assignmentGeometryCache=null;await frequencyPlan(finalRoutes)}else{console.warn('Zachowano krótkie linie ze względu na spójność sieci',short.map(l=>l.name))}}let removedEmpty=0;await netStage('Kontrola linii bez pasażerów…');for(const candidate of (balanceMode.value!=='legacy'?[]:removalCandidates(finalRoutes).filter(v=>v.board===0&&v.pop===0&&v.unique===0))){const current=removalCandidates(finalRoutes).find(v=>v.name===candidate.name);if(!current||current.pop!==0||current.unique!==0||protectedWorkLines.has(String(candidate.name)))continue;const trial=finalRoutes.filter(l=>l.name!==candidate.name);if(!trial.length||!preservesComponents(networkComponents(finalRoutes),networkComponents(trial)))continue;finalRoutes=trial;removedEmpty++}if(removedEmpty){assignmentGeometryCache=null;await frequencyPlan(finalRoutes)}const lawful={routes:finalRoutes,merged:0,removed:removedShort+removedEmpty};coveredHomes.clear();if(!compact)for(const h of eligible)if(lawful.routes.some(l=>nearby(h.p,l.path)))coveredHomes.add(h.k);await netStage('Zapisywanie i rysowanie sieci…');await nameNetworkStops(lawful.routes);const directionalFailures=compact?lawful.routes.filter(l=>{const vs=currentDirections(l);return !vs||vs.length!==(l.circular||l.oneWay?1:2)||vs.some(v=>!v?.path?.length)}).length:await planDirectionalGeometry(lawful.routes);if(directionalFailures)console.warn('Linie bez pełnego przebiegu kierunkowego:',directionalFailures);
 if(compact){
  if(directionalFailures)throw Error('Nowa sieć nie ma pełnych przebiegów kierunkowych');
  const trial={...frequencyPlan.stats,weightedId:frequencyPlan.demandAudit?.weightedId};
  const quality=networkCompactModel.verifyQuality(qualityBaseline,trial,compactSettings.loss);generatorSelection.quality=quality;
+ const physicalStops=coverageStops(lawful.routes),existingStops=[...physicalStops.keys()].filter(k=>busGraph.stopCatalogue.catalogue.has(k)).length;
+ generatorSelection.commonStops={total:physicalStops.size,existingOSM:existingStops,importedOSM:busGraph.stopCatalogue.imported,matchedOSM:busGraph.stopCatalogue.matched};
  const stats=slimmingTotals(lawful.routes);generatorSelection.actualService={buses:stats.buses,km:stats.km,lines:stats.lines};
  const overloaded=lawful.routes.filter(l=>{const t=fleetTypes[l.vehicleType];return !t||servicePeriodModel.worst(l,t.capacity*Number(occupancy.value)/100)?.overloaded});
  const previous=originalProject.length?slimmingTotals(originalProject):null;
@@ -1703,7 +1825,7 @@ if(compact){
  if(overloaded.length||frequencyPlan.optimizer?.rejected)throw Error(summary+'; niepotwierdzona pojemność '+overloaded.length+' linii. Zachowano poprzednią sieć.');
  if(lines!==originalProject)throw Error('Projekt zmienił się podczas obliczeń');
  generatorSelection.performance=finishGenerationTiming();
- if(!await reviewNetworkVariant({title:compare?'Sprawdź koszty i pokrycie przed zapisem':'Nowa sieć gotowa do zapisu',info:summary,rows:[['Linie',originalProject.length+' → '+lawful.routes.length],['Autobusy',(previous?previous.buses+' → ':'')+stats.buses],['Wozokilometry na dobę',(previous?Math.round(previous.km).toLocaleString('pl-PL')+' → ':'')+Math.round(stats.km).toLocaleString('pl-PL')],['Mieszkańcy w zasięgu dojścia do czynnych przystanków',(previous?populationLabel(oldCovered)+' → ':'')+populationLabel(nowCovered)],['Atrakcyjność dojścia wg krzywej',(previous?populationLabel(oldWeighted)+' → ':'')+populationLabel(nowWeighted)],['Mieszkańcy: nowy / utracony zasięg',previous?'+'+Math.round(gained).toLocaleString('pl-PL')+' / −'+Math.round(lost).toLocaleString('pl-PL'):'—'],['Podróże poza zasięgiem dojścia',Math.round(qualityBaseline.unservedAccess||0)+' → '+Math.round(trial.unservedAccess||0)],['Utrata podróży',(100*quality.fraction).toFixed(2)+'% (limit '+100*compactSettings.loss+'%)']],download:()=>downloadNetworkVariant(lawful.routes,before,summary,{generator:generatorSelection})}))throw milpPlanReview.cancelled();
+ if(!await reviewNetworkVariant({title:compare?'Sprawdź koszty i pokrycie przed zapisem':'Nowa sieć gotowa do zapisu',info:summary,rows:[['Linie',originalProject.length+' → '+lawful.routes.length],['Przystanki wspólne / istniejące OSM',physicalStops.size+' / '+existingStops],['Autobusy',(previous?previous.buses+' → ':'')+stats.buses],['Wozokilometry na dobę',(previous?Math.round(previous.km).toLocaleString('pl-PL')+' → ':'')+Math.round(stats.km).toLocaleString('pl-PL')],['Mieszkańcy w zasięgu dojścia do czynnych przystanków',(previous?populationLabel(oldCovered)+' → ':'')+populationLabel(nowCovered)],['Atrakcyjność dojścia wg krzywej',(previous?populationLabel(oldWeighted)+' → ':'')+populationLabel(nowWeighted)],['Mieszkańcy: nowy / utracony zasięg',previous?'+'+Math.round(gained).toLocaleString('pl-PL')+' / −'+Math.round(lost).toLocaleString('pl-PL'):'—'],['Podróże poza zasięgiem dojścia',Math.round(qualityBaseline.unservedAccess||0)+' → '+Math.round(trial.unservedAccess||0)],['Utrata podróży',(100*quality.fraction).toFixed(2)+'% (limit '+100*compactSettings.loss+'%)']],download:()=>downloadNetworkVariant(lawful.routes,before,summary,{generator:generatorSelection})}))throw milpPlanReview.cancelled();
  await netStage('Zapis zaakceptowanego wariantu…');
  if(lines!==originalProject)throw Error('Projekt zmienił się podczas oczekiwania na zapis');
 }
@@ -1714,7 +1836,7 @@ generatorSelection.performance??=finishGenerationTiming();if(!await persistNetwo
   }
   recalcAssigning=false;controls.forEach((i,j)=>i.disabled=oldDisabled[j]);scheduleCoverage();if(map.hasLayer(missedLayer))scheduleMissedRoad();
  }
- finishGenerationTiming();generate.disabled=false;netProgress.hidden=netProgressText.hidden=true
+ generationProtectedStops=null;finishGenerationTiming();generate.disabled=false;netProgress.hidden=netProgressText.hidden=true
 }if(runSlimAfter)await slimCurrentNetwork()};
 async function exportSingleLineSvg(line,relation){
  synchronizeStops(lines);const features=await cachedNetworkFeatures(),idx=lineStops(line),p=line.path,esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));

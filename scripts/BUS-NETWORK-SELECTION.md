@@ -156,3 +156,29 @@ the first valid draft. The review remains explicit; the project is not
 overwritten while generating or on rejection. These tests are heuristic
 candidate generation plus exact checks of the chosen variants, not a proof
 of the globally cheapest or geographically maximal bus network.
+
+### Common stops and existing OSM stops
+
+The bus/foot road geometry includes projected vertices for available OSM bus
+stops (explicit bus platforms and stop positions; maximum projection 45 m).
+Existing points on the same road are preferred over synthetic locations,
+including when generating line endpoints. Nearby platform/stop-position
+duplicates on the same road are consolidated, not across parallel roads.
+The shared-stop planner uses actual road adjacency, not just geographic
+proximity or matching street names. Each retained stop is assigned to all
+automatic directions using its incident road edge. It may replace a synthetic
+stop only with a stop within 150 m along every affected route. Terminals,
+protected access stops and manual directions/exclusions are retained.
+The working, candidate and selected network are normalized before their
+respective assignment/selection stages; persisted directional stop layouts
+are reused during normal frequency recalculation until the geometry or
+stop selection changes.
+
+The existing-project command **Ujednolić przystanki (istniejące OSM)**
+previews the result on the current routed network without regenerating the
+lines. It checks pedestrian reach when population data are available,
+offers JSON export, and requires explicit confirmation. It leaves routes'
+offered intervals intact but invalidates their passenger results; recalculate
+frequencies/potoki afterwards. Existing manual directions and incomplete
+routes are reported as skipped. Imported OSM data determine which real
+stops are available; unmapped gaps still require synthetic stops.

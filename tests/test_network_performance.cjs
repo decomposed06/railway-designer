@@ -25,7 +25,7 @@ test('route memo is directed, distinguishes manual restrictions, caches failures
  assert.deepEqual(m.route(2,1).path,[[2],[1]]);assert.equal(m.route(1,2,true).km,2);assert.equal(m.route(9,1),null);assert.equal(m.route(9,1),null);assert.equal(computed,4);m.route(3,4);assert.ok(m.stats().weight<=8);assert.ok(m.stats().entries<=4);
 });
 const demandSource=readFileSync(require.resolve('../www/simulation/demand.js'),'utf8');
-function graphFactory(source){return new Function('networkPerformance','cell','key','dist',source.slice(source.indexOf('function busRoadFactor('),source.indexOf('const demandPane='))+'\nreturn demandRoadGraph;')(perf,cell,key,dist)}
+function graphFactory(source){return new Function('networkPerformance','networkStopModel','stopKey','cell','key','dist',source.slice(source.indexOf('function busRoadFactor('),source.indexOf('const demandPane='))+'\nreturn demandRoadGraph;')(perf,require('../www/simulation/network-stops.js'),p=>p.map(x=>x.toFixed(5)).join(','),cell,key,dist)}
 const feature=(a,b,tags)=>({properties:{categories:['road'],tags},geometry:{type:'LineString',coordinates:[a,b].map(p=>p.slice().reverse())}});
 test('reused A* search state preserves directions, failures, service-road priority and manual weighted routing',()=>{
  const A=[50,16],B=[50,16.004],C=[50.010,16.002],D=[50.020,16.002];
@@ -39,4 +39,13 @@ test('time slicing yields by elapsed budget and coalesces overlapping notificati
 });
 test('profiler accumulates recurring stages and stops before user decision',()=>{
  let t=0;const p=perf.profiler(()=>t);p.stage('Obsługa zakładu: A');t=1500;p.stage('Obsługa zakładu: B');t=2100;p.stage('MILP · wybór linii z 100 kandydatów');t=3900;const done=p.finish();assert.deepEqual(done,{seconds:3.9,stages:[{stage:'Obsługa zakładu',seconds:2.1},{stage:'MILP · wybór sieci roboczej',seconds:1.8}]});t=50000;assert.deepEqual(p.finish(),done);
+});
+
+test('existing platform is a routable graph vertex and first endpoint choice',()=>{
+ const A=[50,16],B=[50,16.02],P=[50,16.01];
+ const features=[feature(A,B,{highway:'primary'}),{id:'bus-stop',properties:{categories:['transit'],tags:{highway:'bus_stop',name:'Rynek'}},geometry:{type:'Point',coordinates:[16.01,50.00003]}}];
+ const g=graphFactory(demandSource)(features,true,true);
+ assert.deepEqual(g.route(A,B).path,[A,P,B]);
+ assert.deepEqual(g.preferredPoints([50,16.008],.3)[0],P);
+ assert.equal(g.stopCatalogue.catalogue.size,1);
 });
