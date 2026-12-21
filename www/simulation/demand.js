@@ -996,7 +996,7 @@ optimize.onclick=async()=>{
 };
 // Protect places that are already served; the real walking graph (including
 // NMT when available) determines which lines can replace that access.
-async function slimmingRequiredPlaces(routes,features,labelPrefix='Odchudzanie'){
+async function slimmingRequiredPlaces(routes,features,labelPrefix='Odchudzanie',exactTargets=[]){
  const reach=accessModel(),walking=walkingAccessModel(),points=new Map();
  const add=(p,label,max=null)=>{
   if(!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite))return;
@@ -1013,19 +1013,20 @@ async function slimmingRequiredPlaces(routes,features,labelPrefix='Odchudzanie')
  for(const v of Object.values(poiDiagnostics)){
   if((v.workersDeclared>=200&&v.transitShare!==0)||v.railAssigned>0||v.kind==='hospital')add(v.position,v.name||'Duży generator',v.workersDeclared>=200?.5:null);
  }
+ for(const t of exactTargets)if(t.max>0)points.set('exact:'+t.label+':'+stopKey(t.p),{p:t.p,label:t.label,max:t.max,exact:true});
  const stops=routes.map(l=>[...coverageStops([l]).values()]);
  await netStage(labelPrefix+' · ochrona miejscowości i generatorów');
  const graph=await buildCoverageGraph(features,await loadWalkingElevation());
  const groups=[],names=[];let checked=0,uncovered=0,approximate=0;
- for(const {p,label,max} of points.values()){
+ for(const {p,label,max,exact} of points.values()){
   const near=stops.map((ps,i)=>({i,ps:ps.filter(q=>dist(p,q)<=max)})).filter(r=>r.ps.length);
   if(near.length){
    // A conservative geometric substitute only if the graph cannot snap
    // the point or find any walkable stop that was present in the input.
    const ds=await graph.distances([p],max,()=>true,.15);
    const actual=near.filter(({ps})=>ps.some(q=>{const snap=graph.snap(q,.075);return snap&&ds&&ds[snap[0]]+snap[1]<=max})).map(r=>r.i);
-   if(!actual.length)approximate++;
-   groups.push(actual.length?actual:near.map(r=>r.i));names.push(label);
+   if(exact&&!actual.length)uncovered++;
+   else{if(!actual.length)approximate++;groups.push(actual.length?actual:near.map(r=>r.i));names.push(label)}
   }else uncovered++;
   if(++checked%10===0||checked===points.size)await netStage(labelPrefix+' · punkty chronione',checked,points.size);
  }
@@ -1169,7 +1170,7 @@ async function compactBaseline(routes,description,policy='strict'){
  await frequencyPlan(checked.routes,description+' · ',true);
  return {routes:checked.routes,issues:checked.issues,stats:{...frequencyPlan.stats,weightedId:frequencyPlan.demandAudit.weightedId,directionIssues:checked.issues}};
 }
-async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss){
+async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss,exactWorkplaces=[]){
  const baseline=await compactBaseline(working,'Sieć robocza – wspólny takt 30 min','working');
  const occupied=Number(occupancy.value)/100;
  const original=baseline.routes.map(l=>({...l,stops:lineStops(l).slice()}));
@@ -1189,7 +1190,7 @@ async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss
   planning.push({l:geometry,km:l.km,cells,stops:new Set(l.stops.map(j=>stopKey(l.path[j]))),serviceCost});
   if(i%20===0||i+1===candidates.length)await netStage('MILP · zasięgi wszystkich kandydatów',i+1,candidates.length);
  }
- const protectedPlaces=await slimmingRequiredPlaces(planning.map(p=>p.l),features,'MILP zintegrowany');
+ const protectedPlaces=await slimmingRequiredPlaces(planning.map(p=>p.l),features,'MILP zintegrowany',exactWorkplaces);
  const required=[],names=[];
  protectedPlaces.groups.forEach((g,i)=>{if(g.some(j=>j<original.length)){required.push(g);names.push(protectedPlaces.names[i])}});
  const model=networkSelectionModel.build(planning,od,{
@@ -1208,8 +1209,9 @@ async function chooseCompactNetwork(working,od,points,reach,features,mid,hi,loss
  const chosen=plan.selected.map((i,j)=>({...planning[i].l,name:String(j+1),color:colors[j%colors.length],interval:30,vehicleType:candidates[i].service?.type||'solo'}));
  const selectedMerged=plan.selected.filter(i=>i>=original.length).length,chosenService=plan.selected.map(i=>candidates[i].service).filter(Boolean);
  const estimate=chosenService.reduce((n,x)=>({buses:n.buses+x.buses,km:n.km+x.vehicleKm}),{buses:0,km:0});
- const selected=new Set(plan.selected),fallbacks=original.flatMap((l,i)=>selected.has(i)?[]:[{l:planning[i].l,cells:planning[i].cells,boarding:l.dailyBoardings}]);
- return {routes:chosen,fallbacks,baseline:baseline.stats,report:{...plan,method:'milp',compact:true,workingLines:working.length,workingExcludedDirections:baseline.issues,mergedCandidates:merged.routes.length,selectedMerged,protectedPlaces:names,uncoveredPlaces:protectedPlaces.uncovered,approximatePlaces:protectedPlaces.approximate,minimumPlanningServed:model.input.minServed,estimatedService:estimate,unestimatedRoutes:chosen.length-chosenService.length,lossLimit:loss}};
+ const selected=new Set(plan.selected),fallbacks=original.flatMap((l,i)=>selected.has(i)?[]:[{l:planning[i].l,cells:planning[i].cells,boarding:l.dailyBoardings,hourly:candidates[i].hourlyProfile,service:candidates[i].service}]);
+ const profiles=new Map(chosen.map((l,j)=>[l.name,candidates[plan.selected[j]].hourlyProfile]));
+ return {routes:chosen,fallbacks,profiles,baseline:baseline.stats,report:{...plan,method:'milp',compact:true,workingLines:working.length,workingExcludedDirections:baseline.issues,mergedCandidates:merged.routes.length,selectedMerged,protectedPlaces:names,uncoveredPlaces:protectedPlaces.uncovered,approximatePlaces:protectedPlaces.approximate,minimumPlanningServed:model.input.minServed,estimatedService:estimate,unestimatedRoutes:chosen.length-chosenService.length,lossLimit:loss}};
 }
 
 const netProgress=document.createElement('progress'),netProgressText=document.createElement('div');netProgress.style.width='100%';netProgress.hidden=netProgressText.hidden=true;const netOutcome=document.createElement('p');netOutcome.hidden=true;progressDock.append(netProgressText,netProgress,netOutcome);const netStage=async(label,n,total)=>{netProgress.hidden=netProgressText.hidden=false;netProgressText.textContent=label+(total?' — '+n+' / '+total+' ('+Math.round(100*n/total)+'%)':'');if(total){netProgress.max=total;netProgress.value=n}else netProgress.removeAttribute('value');await new Promise(r=>setTimeout(r,20))};
@@ -1228,7 +1230,7 @@ const od=[...pairs.values()].sort((a,b)=>b.n-a.n),top=[...hubs.values()].sort((a
 // Prioritize actual destinations, independently of residential density.
 const poiData={features:await cachedNetworkFeatures()};
 const goalHubs=new Map(),special=/zamek\s+książ|andrzejówka|stara\s+kopalnia|muzeum\s+porcelany/iu;
-function goal(p,kind,required=false,name=''){if(!p)return;const k=key(p),h=goalHubs.get(k)||{p,k,n:0,rawN:0,origins:new Map(),kinds:new Set(),required:false,strongWork:false,name};h.kinds.add(kind);h.required||=required;if(name)h.name=name;goalHubs.set(k,h)}
+function goal(p,kind,required=false,name=''){if(!p)return;const k=key(p),h=goalHubs.get(k)||{p,k,n:0,rawN:0,origins:new Map(),workHours:Array.from({length:24},()=>[0,0]),kinds:new Set(),required:false,strongWork:false,name};h.kinds.add(kind);h.required||=required;if(name)h.name=name;goalHubs.set(k,h)}
 for(const f of poiData.features){const t=f.properties?.tags||{},cats=f.properties?.categories||[],name=t.name||'';for(const kind of ['school','kindergarten','shop','clinic','hospital','tourism'])if(cats.includes(kind))goal(center(f),kind);if(publicOfficeModel.classify(f))goal(center(f),'office',true,name);if(special.test(name))goal(center(f),'tourism',true,name);else if(['attraction','museum','gallery','alpine_hut'].includes(t.tourism))goal(center(f),'tourism',false,name)}
 for(const d of Object.values(poiDiagnostics))if(d.position&&d.workersDeclared>0){
  const strong=d.workersDeclared>=200&&d.workersAssigned>0&&d.transitShare!==0;goal(d.position,'work',strong,d.name||'');if(strong)goalHubs.get(key(d.position)).strongWork=true;
@@ -1239,7 +1241,7 @@ for(const f of flows){
  const hi=f.kind==='work'?workDemandModel.homeIndex(f,poiDiagnostics):null;
  if(f.kind==='work'&&d?.position)goal(d.position,'work',false,d.name||'');
  const ends=hi===0?[[f.b,f.a]]:hi===1?[[f.a,f.b]]:[[f.a,f.b],[f.b,f.a]];
- for(const [p,o] of ends){const h=goalHubs.get(key(p));if(!h||!h.kinds.has(f.kind))continue;h.n+=n;h.rawN+=Number(f.n)||0;const k=key(o),v=h.origins.get(k)||{p:o,n:0};v.n+=n;h.origins.set(k,v)}
+ for(const [p,o] of ends){const h=goalHubs.get(key(p));if(!h||!h.kinds.has(f.kind))continue;h.n+=n;h.rawN+=Number(f.n)||0;if(f.kind==='work'&&Number.isInteger(Number(f.hour))&&Number(f.hour)>=0&&Number(f.hour)<24&&(hi===0||hi===1))h.workHours[Number(f.hour)][hi===0?0:1]+=n;const k=key(o),v=h.origins.get(k)||{p:o,n:0};v.n+=n;h.origins.set(k,v)}
 }
 const workplaces=[...goalHubs.values()].filter(h=>h.required||(h.n>0&&h.rawN>=100)).sort((a,b)=>Number(b.strongWork)-Number(a.strongWork)||Number(b.required)-Number(a.required)||b.n-a.n);
 const workplaceReach=h=>h.strongWork?Math.min(.5,Math.max(0,walkingAccessModel().max-.001)):reach(h.p);
@@ -1269,7 +1271,7 @@ const total=od.reduce((n,f)=>n+f.n,0);let direct=0,generatorSelection={method:'g
 function generatorSummary(){
  if(generatorSelection.method==='milp'){
   const g=generatorSelection;
-  if(g.compact)return 'MILP zintegrowany: '+g.workingLines+' linii roboczych → '+g.selected.length+' wybranych tras (+ '+g.connectors+' łączników), '+g.selectedMerged+' linii scalonych z '+g.mergedCandidates+' wariantów; '+g.protectedPlaces.length+' chronionych miejsc; '+(g.optimal?'optimum modelu planowania':'rozwiązanie dopuszczalne')+(g.referenceIncompleteDirections?.length?'; baza z przybliżeniem kierunków: '+g.referenceIncompleteDirections.join(', '):'')+(g.workingExcludedDirections?.length?'; odrzucone niepełne kandydatury: '+g.workingExcludedDirections.join(', '):'')+(g.restored?'; przywrócono '+g.restored+' linii po przypisaniu':'')+(g.quality?'; podróże: '+Math.round(g.quality.baseServed)+' → '+Math.round(g.quality.served)+'; bezpośrednio '+(100*g.quality.directShare).toFixed(1)+'%':'');
+  if(g.compact)return 'MILP zintegrowany: '+g.workingLines+' linii roboczych → '+g.selected.length+' wybranych tras (+ '+g.connectors+' łączników), '+g.selectedMerged+' linii scalonych z '+g.mergedCandidates+' wariantów; '+g.protectedPlaces.length+' chronionych miejsc; '+(g.optimal?'optimum modelu planowania':'rozwiązanie dopuszczalne')+(g.referenceIncompleteDirections?.length?'; baza z przybliżeniem kierunków: '+g.referenceIncompleteDirections.join(', '):'')+(g.workingExcludedDirections?.length?'; odrzucone niepełne kandydatury: '+g.workingExcludedDirections.join(', '):'')+(g.accessRepairs?.length?'; naprawione dojścia: '+g.accessRepairs.map(r=>r.place+' (linia '+r.line+')').join(', '):'')+(g.lostWorkplaces?.length?'; UWAGA – brak dojść do zakładów: '+g.lostWorkplaces.join(', '):'')+(g.lostSettlements?.length?'; UWAGA – brak dojść do miejscowości: '+g.lostSettlements.join(', '):'')+(g.restored?'; przywrócono '+g.restored+' linii po przypisaniu':'')+(g.quality?'; podróże: '+Math.round(g.quality.baseServed)+' → '+Math.round(g.quality.served)+'; bezpośrednio '+(100*g.quality.directShare).toFixed(1)+'%':'');
   return 'Wybór tras MILP: '+g.selected.length+'/'+g.candidates+' kandydatów ('+(g.optimal?'optimum w tolerancji':'rozwiązanie dopuszczalne')+'), potencjał w modelu planowania: '+Math.round(g.direct)+' bezpośrednio, '+Math.round(g.transfer)+' z jedną przesiadką; modelowane '+Math.round(g.modeledDemand)+'/'+Math.round(g.total)+' podróży; pominięte przez limit: '+Math.round(g.omittedDemand)+'; łączniki: '+g.connectors+'; przedłużone dowozy: '+(g.feederExtensions||0);
  }
  return 'Wybór tras: generator zachłanny'+(generatorSelection.reason?' (MILP pominięto: '+generatorSelection.reason+')':'')+'; przedłużone dowozy: '+(generatorSelection.feederExtensions||0);
@@ -1327,12 +1329,12 @@ if(generationMode.value!=='greedy'){
 if(generatorSelection.method==='greedy')while(next.length<limit){let best=-1,score=0,gain=0;for(let i=0;i<candidates.length;i++){const l=candidates[i];if(!touches(l))continue;const n=l.matches.reduce((n,k)=>n+(served.has(k)?0:od[k].n),0),v=n/Math.sqrt(Math.max(1,l.km));if(v>score){best=i;score=v;gain=n}}if(best<0||gain<Math.max(1,total*.001))break;const seed=candidates.splice(best,1)[0],tier=direct<total*.5?'main':'secondary';await netStage('Wydłużanie wybranej linii '+(next.length+1));const l=await extendSeed(seed);if(l.km<lo)continue;const cells=routeCells(l);gain=0;for(let i=0;i<od.length;i++)if(!served.has(i)&&cells.has(od[i].ak)&&cells.has(od[i].bk))gain+=od[i].n;addRoute(l,tier,gain);direct+=gain;status.textContent='Budowa '+(tier==='main'?'magistrali':'linii uzupełniających')+': '+next.length;await netStage(status.textContent+' · obsłużone bezpośrednio: '+Math.round(100*direct/Math.max(1,total))+'% podróży')}
 // Feeder routes must terminate at an actual existing stop, not merely near a route.
 const feederNames=new Set();
-async function feeder(p,n,tier,acceptStart=null,maxAccess=reach(p)){
+async function feeder(p,n,tier,acceptStart=null,maxAccess=reach(p),repair=false){
  synchronizeStops(next);const nodes=new Map();for(const l of next)for(const i of lineStops(l)){const q=l.path[i],k=stopKey(q),v=nodes.get(k)||{p:q,lines:new Set()};v.lines.add(l.name);nodes.set(k,v)}
  const candidates=[...nodes.values()].map(v=>({...v,d:dist(p,v.p)})).filter(v=>v.d<=hi&&v.d>.1).sort((a,b)=>(a.d/(1+.2*Math.min(5,a.lines.size)))-(b.d/(1+.2*Math.min(5,b.lines.size))));
- let best=null,score=-Infinity;for(const start of demandNodes(p,maxAccess,acceptStart)){for(const v of candidates.slice(0,40)){await pause();const l=busGraph.route(start,v.p);if(!l||l.km<=0||l.km>hi||stopKey(l.path.at(-1))!==stopKey(v.p)||dist(p,l.path[0])>maxAccess||(acceptStart&&!acceptStart(l.path[0])))continue;const value=Math.log1p(v.lines.size)*2-l.km/Math.max(1,mid);if(value>score){best=l;score=value}}if(best)break}
+ let best=null,score=-Infinity;for(const start of demandNodes(p,maxAccess,acceptStart)){for(const v of candidates.slice(0,40)){await pause();const l=busGraph.route(start,v.p);if(!l||l.km<=0||l.km>hi||stopKey(l.path.at(-1))!==stopKey(v.p)||dist(p,l.path[0])>maxAccess||(acceptStart&&!acceptStart(l.path[0])))continue;const value=Math.log1p(v.lines.size)*2-l.km/Math.max(1,mid);if(value>score){if(repair){const test={...l,interval:30};if(await planDirectionalGeometry([test]))continue}best=l;score=value}}if(best)break}
  if(!best)return false;
- if(compactFeeders.checked){
+ if(compactFeeders.checked&&!repair){
   const start=best.path[0],terminal=stopKey(best.path.at(-1)),near=next.filter(l=>feederNames.has(l.name)&&l.km<hi&&!l.circular&&!l.oneWay).map(l=>({l,d:dist(start,l.path[0]),same:stopKey(l.path[0])===terminal})).filter(x=>x.d<=4&&x.d>.001).sort((a,b)=>Number(b.same)-Number(a.same)||a.d-b.d).slice(0,8);
   let extension=null;
   for(const {l,same} of near){
@@ -1356,7 +1358,7 @@ async function feeder(p,n,tier,acceptStart=null,maxAccess=reach(p)){
 // catchments. Verify access on the pedestrian network (including NMT).
 const majorJobs=workplaces.filter(h=>h.strongWork);
 let workAccessGraph=null;const protectedWorkLines=new Set(),missingWorkplaces=[];
-async function ensureMajorJobs(addMissing=true){
+async function ensureMajorJobs(addMissing=true,repairTarget=null){
  if(!majorJobs.length)return;
  if(!workAccessGraph){await netStage('Dojścia piesze do dużych zakładów');workAccessGraph=await buildCoverageGraph(poiData.features,await loadWalkingElevation())}
  missingWorkplaces.length=0;protectedWorkLines.clear();let k=0;
@@ -1371,6 +1373,7 @@ async function ensureMajorJobs(addMissing=true){
    for(const l of next){for(let i=1;i<l.path.length-1;i++){const p=l.path[i];if(dist(h.p,p)>max)continue;const d=walk(p);if(d<=max&&d<distance){candidate=l;vertex=i;distance=d}}}
    if(candidate){const k=stopKey(candidate.path[vertex]);for(const l of next){const i=l.path.findIndex(p=>stopKey(p)===k);if(i<0)continue;l.stops=[...new Set([...lineStops(l),i])].sort((a,b)=>a-b);l.excludedStops=(l.excludedStops||[]).filter(v=>v!==k)}check()}
   }
+  if(!nearest&&repairTarget){await repairTarget(h,p=>dist(h.p,p)<=max&&walk(p)<=max,max);check()}
   if(!nearest&&addMissing&&next.length<limit){await feeder(h.p,h.n,'secondary',p=>walk(p)<=max,max);check()}
   if(nearest)protectedWorkLines.add(String(nearest.name));else missingWorkplaces.push(h.name||h.p.join(', '));
  }
@@ -1387,20 +1390,95 @@ if(!next.length)throw Error('Nie udało się utworzyć żadnej linii; sprawdź z
 if(compact){
  const oldMissing=new Set(missingWorkplaces),oldSettlements=new Set(settlements.filter(v=>!settlementCovered(v)).map(v=>v.name));
  if(originalProject.length){const prior=await compactBaseline(originalProject,'Aktualna sieć – wspólny takt 30 min','reference');qualityBaseline=prior.stats}
- const selection=await chooseCompactNetwork(next,od,points,reach,poiData.features,mid,hi,compactSettings.loss);
+ const selection=await chooseCompactNetwork(next,od,points,reach,poiData.features,mid,hi,compactSettings.loss,majorJobs.map(h=>({p:h.p,label:h.name||h.p.join(', '),max:workplaceReach(h)})));
  qualityBaseline??=selection.baseline;
  const seed=selection.routes.length;next.splice(0,next.length,...selection.routes);generatorSelection=selection.report;generatorSelection.referenceIncompleteDirections=originalProject.length?(qualityBaseline.directionIssues||[]):[];
  await connectGeneratedNetwork(next,lo,hi);generatorSelection.connectors=next.length-seed;
  synchronizeStops(next);
- const droppedSettlements=settlements.filter(v=>!oldSettlements.has(v.name)&&!settlementCovered(v));
- if(droppedSettlements.length)throw Error('Nowa sieć traci dostęp miejscowości: '+droppedSettlements.slice(0,8).map(v=>v.name).join(', '));
+ let remaining=selection.fallbacks.slice();const profiles=selection.profiles,repairs=[];
+ const occupancyRatio=Number(occupancy.value)/100;
+ function nextName(){const names=new Set(next.map(l=>String(l.name)));let n=1;while(names.has(String(n)))n++;return String(n)}
+ function restore(f){const name=nextName(),l={...f.l,name,color:colors[(Number(name)-1)%colors.length],interval:30,vehicleType:f.service?.type||'solo'};
+  next.push(l);profiles.set(name,f.hourly);const i=remaining.indexOf(f);if(i>=0)remaining.splice(i,1);synchronizeStops(next);return l;
+ }
+ async function repairAccess(target,accept,max,tier,extra){
+  // The actual walking test is identical to the protected workplace check.
+  // Existing routes must keep their old alignment and stops. A short
+  // extension is priced over the entire line's cycle and peak capacity.
+  const label=target.name||target.p.join(', '),starts=demandNodes(target.p,max,accept);
+  const oldOptions=remaining.filter(f=>f.l.stops.some(i=>accept(f.l.path[i]))).sort((a,b)=>(a.service?.cost??Infinity)-(b.service?.cost??Infinity)||a.l.km-b.l.km);
+  const choices=[];
+  for(const [i,l] of next.entries()){
+   if(l.circular||l.oneWay||l.manualDirections||!profiles.get(l.name)||l.km>=hi)continue;
+   for(const side of ['start','end']){
+    const terminal=side==='start'?l.path[0]:l.path.at(-1),d=dist(terminal,target.p);
+    if(d<=Math.min(6,hi-l.km+max))choices.push({i,l,side,terminal,d});
+   }
+  }
+  choices.sort((a,b)=>a.d-b.d||a.l.km-b.l.km);
+  const proposals=[];
+  await netStage('MILP · próba przedłużenia linii do '+label);
+  for(const c of choices.slice(0,20))for(const p of starts){
+   await pause();
+   const link=c.side==='start'?busGraph.route(p,c.terminal):busGraph.route(c.terminal,p);
+   if(!link||link.km>6||!accept(c.side==='start'?link.path[0]:link.path.at(-1)))continue;
+   const geometry=networkCompactModel.extendTerminal({...c.l,stops:lineStops(c.l)},link,c.side,stopKey,hi);
+   if(!geometry)continue;
+   const service=networkCompactModel.extensionService(c.l.km,geometry.km,profiles.get(c.l.name),extra,occupancyRatio);
+   if(!service)continue;
+   proposals.push({...c,geometry,service});
+  }
+  proposals.sort((a,b)=>a.service.costIncrease-b.service.costIncrease||a.geometry.km-a.l.km-(b.geometry.km-b.l.km));
+  // Try the cost-efficient legal extensions first. If a standalone
+  // working route costs less, restoring it is preferable to over-serving
+  // a distant branch at the takt of the entire through line.
+  for(const c of proposals){
+   if(oldOptions[0]?.service&&c.service.costIncrease>oldOptions[0].service.cost)break;
+   const {shift,...geometry}=c.geometry,proposal={...c.l,...geometry,vehicleType:c.service.service.type};
+   if(proposal.stopNames&&shift)proposal.stopNames=Object.fromEntries(Object.entries(proposal.stopNames).map(([k,v])=>[Number(k)+shift,v]));
+   delete proposal.directionSource;delete proposal.directionVariants;delete proposal.waypoints;
+   if(await planDirectionalGeometry([proposal])){synchronizeStops(next);continue}
+   next[c.i]=proposal;profiles.set(proposal.name,c.service.hourly);synchronizeStops(next);
+   repairs.push({place:label,line:proposal.name,method:'extension',addedKm:geometry.km-c.l.km,estimatedBuses:c.service.service.buses,estimatedVehicleKm:c.service.service.vehicleKm});
+   await netStage('MILP · przedłużono linię '+proposal.name+' do '+label);return true;
+  }
+  for(const f of oldOptions){
+   const proposal={...f.l,interval:30};
+   if(await planDirectionalGeometry([proposal])){synchronizeStops(next);continue}
+   const restored=restore(f);repairs.push({place:label,line:restored.name,method:'restore'});
+   await netStage('MILP · przywrócono linię '+restored.name+' do '+label);return true;
+  }
+  const count=next.length;
+  if(await feeder(target.p,target.n,tier,accept,max,true)&&next.length>count){
+   const l=next.at(-1);profiles.set(l.name,extra.slice());repairs.push({place:label,line:l.name,method:'feeder'});
+   await netStage('MILP · dodano dowóz '+l.name+' do '+label);return true;
+  }
+  return false;
+ }
+ // Repair workplaces first, then settlements; the full new demand and
+ // capacity checks follow. No fixed maximum number of planned routes.
+ await ensureMajorJobs(false,async(h,accept,max)=>{
+  if(oldMissing.has(h.name||h.p.join(', ')))return false;
+  return repairAccess(h,accept,max,'secondary',h.workHours.map(v=>Math.max(...v)));
+ });
+ for(const v of settlements){
+  if(oldSettlements.has(v.name)||settlementCovered(v))continue;
+  const max=reach(v.p);
+  // Estimate demand for the locality from actual hourly OD endpoints in
+  // its cell (the final assignment will account for all reachable cells).
+  const hourly=Array(24).fill(0);
+  for(const f of flows)if(key(f.a)===key(v.p)||key(f.b)===key(v.p)){const h=Number(f.hour);if(Number.isInteger(h)&&h>=0&&h<24)hourly[h]+=Math.max(0,Number(f.n)||0)*share(f)}
+  await repairAccess(v,p=>dist(v.p,p)<=max,max,'peripheral',hourly);
+ }
+ const beforeRepairConnect=next.length;await connectGeneratedNetwork(next,lo,hi);generatorSelection.connectors+=next.length-beforeRepairConnect;
  await ensureMajorJobs(false);
- const droppedJobs=missingWorkplaces.filter(n=>!oldMissing.has(n));
- if(droppedJobs.length)throw Error('Nowa sieć traci dojścia do zakładów: '+droppedJobs.slice(0,8).join(', '));
- // Validate the real walking/directional assignment before the fleet MILP.
- // No numeric route target: restore useful originals if the first selection
- // loses too many journeys. Never save an unchecked interim network.
- let remaining=selection.fallbacks.slice(),quality=null;
+ generatorSelection.accessRepairs=repairs;
+ generatorSelection.lostWorkplaces=missingWorkplaces.filter(n=>!oldMissing.has(n));
+ generatorSelection.lostSettlements=settlements.filter(v=>!oldSettlements.has(v.name)&&!settlementCovered(v)).map(v=>v.name);
+ if(generatorSelection.lostWorkplaces.length||generatorSelection.lostSettlements.length)await netStage('MILP · nie udało się odzyskać wszystkich dojść; sprawdzam pozostałe podróże i pojemność');
+ // Validate actual walking/directional assignment before the fleet MILP.
+ // No numeric route target: restore useful originals for lost journeys.
+ let quality=null;
  for(let attempt=0;attempt<3;attempt++){
   const checked=await compactBaseline(next,'MILP zintegrowany · weryfikacja '+(attempt+1)+'/3');
   quality=networkCompactModel.verifyQuality(qualityBaseline,checked.stats,compactSettings.loss);
@@ -1409,12 +1487,14 @@ if(compact){
   if(attempt===2||!remaining.length)break;
   remaining=networkCompactModel.recoveryOrder(remaining,missedFlows,key);
   const batch=remaining.splice(0,Math.max(1,Math.ceil(remaining.length/3)));
-  const used=new Set(next.map(l=>String(l.name)));let n=1;
-  for(const f of batch){while(used.has(String(n)))n++;next.push({...f.l,name:String(n),color:colors[(n-1)%colors.length],interval:30,vehicleType:'solo'});used.add(String(n));}
+  for(const f of batch)restore(f);
   generatorSelection.restored=(generatorSelection.restored||0)+batch.length;
   const beforeConnect=next.length;await connectGeneratedNetwork(next,lo,hi);generatorSelection.connectors+=next.length-beforeConnect;
   await netStage('MILP · przywrócono '+batch.length+' tras do dodatkowego przypisania');
  }
+ await ensureMajorJobs(false);
+ generatorSelection.lostWorkplaces=missingWorkplaces.filter(n=>!oldMissing.has(n));
+ generatorSelection.lostSettlements=settlements.filter(v=>!oldSettlements.has(v.name)&&!settlementCovered(v)).map(v=>v.name);
  if(!quality?.ok)throw Error(generatorSummary()+'; utrata '+(100*(quality?.fraction||0)).toFixed(2)+'% przekracza '+(100*compactSettings.loss)+'%. Zachowano poprzednią sieć.');
  await netStage(generatorSummary());
 }

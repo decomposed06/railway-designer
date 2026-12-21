@@ -71,3 +71,27 @@ test('historyczny brak kierunku nie blokuje porównania, ale nie jest dopuszczal
  assert.throws(()=>m.directionalRoutes([b],get,'working'),/Żadna linia/);
  assert.deepEqual(b.directionVariants,[variant,null]);
 });
+
+test('przedłużenie pobliskiej linii na obu krańcach zachowuje wszystkie stare przystanki',()=>{
+ const line={path:[[0,0],[0,1],[0,2],[0,3]],km:3,stops:[0,1,3]};
+ const before=JSON.stringify(line);
+ const end=m.extendTerminal(line,{path:[[0,3],[0,4],[0,5]],km:2},'end',k,10);
+ assert.deepEqual(end.stops,[0,1,3,5]);assert.equal(end.km,5);assert.equal(end.shift,0);
+ const start=m.extendTerminal(line,{path:[[0,-2],[0,-1],[0,0]],km:2},'start',k,10);
+ assert.deepEqual(start.stops,[0,2,3,5]);assert.equal(start.shift,2);
+ assert.equal(JSON.stringify(line),before);
+ assert.equal(m.extendTerminal(line,{path:[[0,3],[0,4],[0,1]],km:2},'end',k,10),null);
+ assert.equal(m.extendTerminal(line,{path:[[0,3],[0,4]],km:1},'end',k,3),null);
+ assert.equal(m.extendTerminal({...line,circular:true},{path:[[0,3],[0,4]],km:1},'end',k,10),null);
+ assert.equal(m.extendTerminal(line,{path:[[0,2],[0,4]],km:1},'end',k,10),null);
+});
+
+test('dociągnięcie do zakładu zwiększa potok i koszt całej linii, odrzuca brak pojemności',()=>{
+ const existing=h(10),work=h(0);work[7]=180;
+ const longer=m.extensionService(12,15,existing,work,.75);
+ assert.ok(longer);
+ assert.equal(longer.hourly[7],190);assert.ok(longer.costIncrease>0);
+ assert.ok(longer.service.intervals[7]<longer.service.intervals[8]);
+ assert.equal(m.extensionService(12,15,h(400),h(150),.75),null);
+ assert.equal(m.extensionService(12,15,null,work,.75),null);
+});

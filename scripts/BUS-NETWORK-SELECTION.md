@@ -102,3 +102,25 @@ Jeżeli istniejąca linia ma niepełne kierunki, używa dotychczasowego
 przybliżenia przypisania i raportuje numer linii; nie blokuje to generowania
 i nie zmienia zapisanej sieci. Niepełne linie robocze są pomijane w puli
 kandydatów, a nowy projekt nadal wymaga pełnych legalnych kierunków.
+
+### Naprawa obsługi zakładów i miejscowości
+
+Duże zakłady mają dodatkowe grupy ochrony wyznaczane z tych samych współrzędnych
+i rzeczywistej sieci pieszej, co kontrola po wyborze MILP (bez zastępowania
+dojścia odległością w linii prostej). Nawet gdy wybór tras utraci dostęp,
+generator nie przerywa automatycznie po pierwszej takiej utracie:
+
+- najpierw dodaje przystanek na istniejącym przebiegu, jeśli jest możliwe
+  potwierdzone dojście;
+- rozpatruje dociągnięcie pobliskiego krańca linii (do 6 km dodatkowej trasy,
+  w ustawionej maksymalnej długości linii), bez likwidacji starych przystanków
+  i bez powtórzenia odcinków. Porównuje wzrost kosztu całej linii z kosztem
+  przywrócenia osobnej trasy; do oszacowania pojemności bezpiecznie dodaje
+  godzinowe potoki zakładu do bazowego profilu linii;
+- jeśli przedłużenie jest niemożliwe lub droższe, przywraca odpowiednią
+  trasę roboczą albo próbuje utworzyć dowóz sprawdzony pod kątem kierunków;
+- wykonuje ponownie przypisanie i dobór częstotliwości/taboru. Raportuje
+  naprawione dojścia i te, których mimo prób nie udało się odzyskać.
+  Nieodzyskane dojścia pozostają widocznym ostrzeżeniem w potwierdzeniu
+  zapisu, ale nadal obowiązują kontrole potoków, pojemności i legalności
+  tras. Bez akceptacji poprzedni projekt pozostaje bez zmian.

@@ -49,6 +49,28 @@
   const stops=[...new Set([...a.stops,...b.stops.map(i=>i+offset),a.path.length-1,offset,0,path.length-1])].sort((a,b)=>a-b);
   return {path,km:a.km+b.km+link.km,stops,hourlyProfile:combinedProfile(a.hourlyProfile,b.hourlyProfile),tier:a.tier==='main'||b.tier==='main'?'main':a.tier==='secondary'||b.tier==='secondary'?'secondary':'peripheral'};
  }
+ // Extend one terminal without rerouting or deleting any existing stops.
+ // Only the newly appended road vertices must be disjoint from the old path.
+ function extendTerminal(line,link,side,pointKey,maxKm){
+  if(line.circular||line.oneWay||line.manualDirections||!['start','end'].includes(side)||
+   !line?.path?.length||!Array.isArray(line.stops)||!link?.path?.length||
+   !(link.km>0)||!Number.isFinite(line.km)||line.km+link.km>maxKm)return null;
+  const start=side==='start';
+  if(pointKey(start?link.path.at(-1):link.path[0])!==pointKey(start?line.path[0]:line.path.at(-1)))return null;
+  const added=start?link.path.slice(0,-1):link.path.slice(1),keys=added.map(pointKey),old=new Set(line.path.map(pointKey));
+  if(!keys.length||keys.some(k=>old.has(k))||new Set(keys).size!==keys.length)return null;
+  const path=start?added.concat(line.path):line.path.concat(added),shift=start?added.length:0;
+  const stops=[...new Set([0,...line.stops.map(i=>i+shift),path.length-1])].sort((a,b)=>a-b);
+  return {path,km:line.km+link.km,stops,shift};
+ }
+ // Extra workplace riders may occupy the original sections as well. Use
+ // a conservative hourly addition for pricing, not a cheap empty extension.
+ function extensionService(lineKm,newKm,existing,extra,occupancy){
+  if(!Array.isArray(existing)||!Array.isArray(extra)||existing.length!==24||extra.length!==24)return null;
+  const old=estimateService(lineKm,existing,occupancy),hourly=existing.map((p,h)=>p+extra[h]);
+  const service=estimateService(newKm,hourly,occupancy);
+  return old&&service?{service,hourly,costIncrease:service.cost-old.cost}:null;
+ }
  function reverse(l){return {...l,path:l.path.slice().reverse(),stops:l.stops.map(i=>l.path.length-1-i).reverse()}}
  // Two rounds of disjoint greedy chaining, retaining the best alternatives
  // independently for MILP. Prefer a nearby terminal, few added km and a
@@ -151,5 +173,5 @@
   return {ok:fraction<=loss+1e-8,baseServed:base.served,served:trial.served,lost,fraction,
    directShare:trial.served>0?trial.direct/trial.served:0,weightedId:base.weightedId};
  }
- return {settings,join,candidates,verifyQuality,profile,estimateService,combinedProfile,recoveryOrder,directionalRoutes};
+ return {settings,join,candidates,verifyQuality,profile,estimateService,combinedProfile,recoveryOrder,directionalRoutes,extendTerminal,extensionService};
 });
