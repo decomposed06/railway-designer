@@ -28,30 +28,40 @@
  }
  function ask(plan,doc=globalThis.document){
   if(!needsReview(plan))return Promise.resolve(true);
+  return askView(summary(plan),doc);
+ }
+ // A validated network waits for an explicit decision even if the browser
+ // moved the tab to the background during calculation. Export does not close it.
+ function askNetwork({title,info,rows=[],download},doc=globalThis.document){
+  return askView({valid:true,title,info,rows,accept:'Zapisz nową sieć',reject:'Zachowaj dotychczasową sieć',download,network:true},doc);
+ }
+ function askView(v,doc){
   return new Promise(resolve=>{
-   const v=summary(plan),previous=doc.activeElement,layer=doc.createElement('div'),dialog=doc.createElement('section');
+   const previous=doc.activeElement,layer=doc.createElement('div'),dialog=doc.createElement('section');
    layer.style.cssText='position:fixed;inset:0;z-index:2147483640;background:#11182799;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box';
    dialog.style.cssText='box-sizing:border-box;width:min(560px,100%);max-height:90vh;overflow:auto;background:white;color:#1f2937;border-radius:12px;padding:22px;box-shadow:0 12px 40px #0005;font:14px system-ui;outline:none';
    dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','milp-review-title');
    const el=(tag,text)=>{const e=doc.createElement(tag);e.textContent=text;return e};
    const title=el('h2',v.title);title.id='milp-review-title';title.style.cssText='font-size:20px;margin:0 0 12px;color:'+(v.valid?'#1e3a8a':'#b91c1c');
-   const info=el('p',v.info);info.style.cssText='line-height:1.55;margin:0 0 14px';
+   const info=el('p',v.info);info.style.cssText='line-height:1.55;margin:0 0 14px;overflow-wrap:anywhere;white-space:pre-line';
    const table=doc.createElement('dl');table.style.cssText='margin:0 0 14px;display:grid;grid-template-columns:1fr auto;gap:8px 18px;padding:12px;background:#f1f5f9;border-radius:8px';
    for(const [label,text] of v.rows){const dt=el('dt',label),dd=el('dd',text);dd.style.cssText='font-weight:650;margin:0;text-align:right;font-variant-numeric:tabular-nums';table.append(dt,dd)}
-   const note=el('p','Koszt względny nie jest kosztem w złotych. Zapisany plan nie jest gotowym rozkładem jazdy.');note.style.cssText='font-size:12px;color:#475569';
-   dialog.append(title,info,table,note);
+   const note=el('p',v.network?'Wynik jest gotowy i pozostaje w tej karcie do chwili decyzji. Możesz pobrać go do JSON bez nadpisywania aktualnego projektu. Nie odświeżaj strony przed zapisem lub pobraniem.':'Koszt względny nie jest kosztem w złotych. Zapisany plan nie jest gotowym rozkładem jazdy.');note.style.cssText='font-size:12px;color:#475569';
+   dialog.append(title,info);if(v.rows.length)dialog.append(table);dialog.append(note);
    if(v.reason){const details=doc.createElement('details'),head=el('summary','Komunikat solvera'),reason=el('p',v.reason);reason.style.cssText='overflow-wrap:anywhere;font-size:12px';details.append(head,reason);dialog.append(details)}
    const actions=doc.createElement('div');actions.style.cssText='display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:18px';
-   const reject=el('button','Zachowaj poprzedni plan'),accept=el('button',v.accept);
+   const reject=el('button',v.reject||'Zachowaj poprzedni plan'),accept=el('button',v.accept);
    reject.type=accept.type='button';reject.style.cssText='padding:10px 12px;border:1px solid #94a3b8;border-radius:6px;color:#334155;background:#fff;cursor:pointer';accept.style.cssText='padding:10px 12px;border:0;border-radius:6px;color:#fff;background:'+(v.valid?'#166534':'#b91c1c')+';font-weight:600;cursor:pointer';
+   if(v.download){const download=el('button','Pobierz nową sieć JSON'),message=el('p','');download.type='button';download.style.cssText=reject.style.cssText;message.setAttribute('role','status');message.style.cssText='color:#475569;margin:8px 0 0';download.onclick=()=>{try{v.download();message.textContent='Przygotowano kopię JSON do pobrania. Możesz nadal zapisać wariant na serwerze.'}catch(e){message.textContent='Nie udało się przygotować JSON: '+e.message}};actions.append(download);dialog.append(message)}
    actions.append(reject,accept);dialog.append(actions);layer.append(dialog);let done=false;
    const finish=accepted=>{if(done)return;done=true;layer.remove();previous?.focus?.();resolve(accepted)};
    reject.onclick=()=>finish(false);accept.onclick=()=>finish(true);
    // No cancellation on blur/visibility change or backdrop click.
-   // Escape is an explicit choice to leave the previously saved plan intact.
-   layer.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();finish(false)}else if(e.key==='Tab'){const focusable=[...dialog.querySelectorAll('button,summary')];if(!focusable.length)return;const first=focusable[0],last=focusable.at(-1);if(e.shiftKey&&doc.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&doc.activeElement===last){e.preventDefault();first.focus()}}});
-   doc.body.append(layer);reject.focus?.();
+   // Network results require an explicit button click to discard; the
+   // earlier frequency-plan dialog retains its Escape behavior.
+   layer.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(!v.network)finish(false)}else if(e.key==='Tab'){const focusable=[...dialog.querySelectorAll('button,summary')];if(!focusable.length)return;const first=focusable[0],last=focusable.at(-1);if(doc.activeElement===dialog){e.preventDefault();(e.shiftKey?last:first).focus()}else if(e.shiftKey&&doc.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&doc.activeElement===last){e.preventDefault();first.focus()}}});
+   if(v.network)dialog.tabIndex=-1;doc.body.append(layer);if(v.network)dialog.focus?.();else reject.focus?.();
   });
  }
- return {needsReview,summary,ask,cancelled,isCancelled};
+ return {needsReview,summary,ask,askNetwork,cancelled,isCancelled};
 });
