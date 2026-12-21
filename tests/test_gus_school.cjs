@@ -28,3 +28,24 @@ const assert=require('node:assert/strict'),m=require('../www/simulation/gus-scho
  assert.equal(r.report.unmatched.length,1);assert.equal(r.report.matchedStudents,1123);
  console.log('SIO register: school number, campus aggregation, duplicates, unmatched schools OK');
 }
+{
+ const A='0219063',B='0219011',p=[50.982184,16.266446],j=[50.9882846,16.417674];
+ const registry=[
+  {id:'25130',municipality:A,locality:'Kostrza',street:'Stefana Żeromskiego',house:'22',name:'Szkoła Podstawowa im. Jana Pawła II',kind:'primary',students:85},
+  {id:'122365',municipality:A,locality:'Jaroszów',street:'',house:'98',name:'Szkoła Podstawowa im. Janusza Korczaka',kind:'primary',students:179},
+  {id:'3',municipality:A,name:'Inna szkoła',kind:'primary',students:30,position:[51.2,16.2]},
+  {id:'4',municipality:B,name:'Poza zakresem',kind:'primary',students:20,position:[50.1,16.2]},
+ ];
+ const distance=(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70);
+ const opts={registry,municipalities:[A],locate:x=>x[0]>51?B:A,typeOf:()=> 'unknown',distance};
+ const result=m.matchRegister({...opts,schools:[{p:j,id:'osm/j',name:'school',n:1}]});
+ assert.equal(result.schools.find(s=>s.id==='sio/25130').capacity,85);
+ assert.equal(result.schools.find(s=>s.id==='osm/j').capacity,179);
+ assert.equal(result.report.added.length,1);assert.equal(result.report.unmatched.length,1);
+ const existing=m.matchRegister({...opts,schools:[{p,id:'osm/k',name:'Szkoła Podstawowa im. Jana Pawła II',n:1}]});
+ assert.equal(existing.schools.find(s=>s.id==='osm/k').capacity,85);
+ assert(!existing.schools.some(s=>s.id==='sio/25130'));
+ const ambiguous=m.matchRegister({...opts,schools:[{p,id:'osm/other',name:'Inne liceum',n:1}]});
+ assert(!ambiguous.schools.some(s=>s.id==='sio/25130'));
+ console.log('SIO geocoded schools: Kostrza, Jaroszów, existing targets, territorial filtering OK');
+}

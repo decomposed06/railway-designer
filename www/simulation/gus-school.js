@@ -11,8 +11,15 @@
   if(t.schoolType==='primary'||t.schoolType==='secondary')return t.schoolType;
   return infer(t.name);
  }
- // The register has addresses and RSPO but no coordinates. Match to existing
- // geocoded school generators only; doubtful matches are not silently placed.
+ // Registry coordinates are optional. Never invent locations for unverified addresses.
+ // GUGiK UUG exact address lookups (EPSG:4326, 2026-12-21).
+ const verifiedPosition=r=>{
+  if(r.municipality!=='0219063')return null;
+  if(r.id==='25130'&&norm(r.locality)==='kostrza'&&norm(r.street).endsWith('zeromskiego')&&norm(r.house)==='22')return [50.9821841334548,16.2664464339992];
+  if(r.id==='122365'&&norm(r.locality)==='jaroszow'&&!norm(r.street)&&norm(r.house)==='98')return [50.9882846303353,16.4176739533297];
+  return null;
+ };
+ const validPosition=p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&p[0]>=49&&p[0]<=55&&p[1]>=14&&p[1]<=25;
  const norm=s=>String(s||'').toLowerCase().replace(/ł/g,'l').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
  const roman={i:'1',ii:'2',iii:'3',iv:'4',v:'5',vi:'6',vii:'7',viii:'8',ix:'9',x:'10',xi:'11',xii:'12'};
  function numberKey(name){
@@ -25,16 +32,22 @@
   const street=norm(t.street).replace(/^(ul|al|pl) /,''),house=norm(t.house);
   return street&&house&&street===norm(r.street).replace(/^(ul|al|pl) /,'')&&house===norm(r.house);
  }
- function matchRegister({schools,registry,locate,typeOf,distance}){
-  const groups=new Map(),claimed=new Map(),unmatched=[],duplicate=new Set(),matched=[];
-  const territories=new Set(schools.map(t=>code(locate(t.p))).filter(Boolean));
+ function matchRegister({schools,registry,locate,typeOf,distance,municipalities=[]}){
+  const groups=new Map(),claimed=new Map(),unmatched=[],duplicate=new Set(),matched=[],added=[];
+  schools=[...schools];
+  const territories=new Set([...schools.map(t=>code(locate(t.p))),...municipalities.map(code)].filter(Boolean));
   for(const t of schools){const k=code(locate(t.p));if(!groups.has(k))groups.set(k,[]);groups.get(k).push(t)}
   for(const r of registry){
    if(!territories.has(r.municipality))continue;
-   const candidate=[];
+   const point=validPosition(r.position)?r.position:verifiedPosition(r);
+   const p=validPosition(point)&&code(locate(point))===r.municipality?point:null;
+   const candidate=[],nearby=[];
    for(const t of groups.get(r.municipality)||[]){
     const a=norm(t.name),b=norm(r.name),parent=norm(r.parentName),ak=numberKey(a),bk=numberKey(b),kind=typeOf(t);
     let score=0;
+    const d=p?distance(t.p,p):Infinity;
+    if(p&&d<=.12)nearby.push(t);
+    if(p&&d>.30&&String(t.rspo||'')!==r.id)continue;
     if(t.rspo&&String(t.rspo)===r.id)score=100;
     else if(a&&a===b)score=95;
     else if(a&&parent&&a===parent)score=90;
@@ -42,10 +55,17 @@
     else if(sameAddress(t,r)&&(kind===r.kind||kind==='unknown'))score=75;
     else if(a.length>=15&&(b.includes(a)||a.includes(b))&&kind===r.kind)score=70;
     else if(parent&&a.length>=18&&(parent.includes(a)||a.includes(parent)))score=70;
+    if(!score&&d<=.12&&(kind===r.kind||kind==='unknown')&&(!a||['school','szkola','szkola podstawowa','szkola srednia'].includes(a)))score=65;
     if(score)candidate.push({t,score});
    }
    candidate.sort((a,b)=>b.score-a.score||String(a.t.id).localeCompare(String(b.t.id)));
-   if(!candidate.length){unmatched.push({...r,reason:'brak dopasowania'});continue}
+   if(!candidate.length){
+    if(!p||nearby.length){unmatched.push({...r,reason:p?'niejednoznaczny obiekt przy adresie':point?'punkt poza gminą':'brak potwierdzonego adresu'});continue}
+    const t={id:'sio/'+r.id,p,name:r.name,schoolType:r.kind,street:r.street,house:r.house,rspo:r.id,n:1,studentOrigins:[],registryAdded:true};
+    schools.push(t);
+    // Keep distinct RSPO institutions as distinct targets, even on one campus.
+    claimed.set(t,[r]);continue;
+   }
    const [first,second]=candidate;
    if(second&&first.score===second.score&&distance(first.t.p,second.t.p)>.12){unmatched.push({...r,reason:'niejednoznaczne dopasowanie'});continue}
    if(!claimed.has(first.t))claimed.set(first.t,[]);claimed.get(first.t).push(r);
@@ -67,10 +87,12 @@
    entries.forEach(([kind,rs],i)=>{
     const total=rs.reduce((s,r)=>s+r.students,0);
     const newTarget={...t,id:i?t.id+'#SIO-'+kind:t.id,name:i?t.name+' – '+(kind==='primary'?'podstawowa':'ponadpodstawowa'):t.name,schoolType:kind,rspoIds:rs.map(r=>r.id),registryStudents:total,n:total,weight:total,capacity:total,...(i?{studentOrigins:[]}: {})};
+    if(!i&&(!norm(t.name)||['school','szkola','szkola podstawowa','szkola srednia'].includes(norm(t.name)))&&rs.length===1)newTarget.name=rs[0].name;
+    if(t.registryAdded)added.push({id:newTarget.id,name:newTarget.name,kind,students:total,rspoIds:newTarget.rspoIds,position:newTarget.p});
     result.push(newTarget);matched.push({id:newTarget.id,name:newTarget.name,kind,students:total,rspoIds:newTarget.rspoIds,previousCapacity:t.capacity??null});
    });
   }
-  return {schools:result,report:{matched,unmatched,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id)}};
+  return {schools:result,report:{matched,unmatched,added,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id)}};
  }
  async function assign({data,budget,schools,manual=[],locate,typeOf,distance,emit,stage=async()=>{},populationUnits={}}){
   if(!valid(data))throw Error('Nieprawidłowa macierz uczniów GUS');
