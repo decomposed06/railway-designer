@@ -1,7 +1,7 @@
 /* GUS/SIO intermunicipal school OD quotas. Manual assignments have precedence. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.gusSchoolModel=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const VERSION=4,types=['primary','secondary'],code=x=>/^\d{6}[12345]$/.test(String(x))?String(x).replace(/[45]$/,'3'):null,key=(t,a,b)=>[t,a,b].join('|');
+ const VERSION=5,types=['primary','secondary'],code=x=>/^\d{6}[12345]$/.test(String(x))?String(x).replace(/[45]$/,'3'):null,key=(t,a,b)=>[t,a,b].join('|');
  function valid(d){return d?.version===1&&(!d.schools||Array.isArray(d.schools)&&d.schools.every(r=>typeof r.id==='string'&&code(r.municipality)&&types.includes(r.kind)&&typeof r.name==='string'&&Number.isSafeInteger(r.students)&&r.students>=0))&&/^\d{4}\/\d{4}$/.test(d.schoolYear)&&types.every(t=>Array.isArray(d.flows?.[t])&&d.flows[t].length&&d.flows[t].every(v=>Array.isArray(v)&&v.length===3&&code(v[0])&&code(v[1])&&v[0]!==v[1]&&Number.isSafeInteger(v[2])&&v[2]>=3))}
  function schoolType(t,override,infer){
   if(t.rspoIds?.length)return t.schoolType;

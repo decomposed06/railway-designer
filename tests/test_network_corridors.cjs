@@ -147,3 +147,26 @@ test('working-route fallback still proceeds to corridor consolidation, assignmen
  assert.match(src,/schoolReturn\(h,t,n,assignment\).*n\*\.6,'school',13.*n\*\.4,'school',14/);
  assert.match(src,/generatorSelection\.schoolTransport\.missingHours/);
 });
+
+test('stitching absorbs exact contained duplicate and preserves stops',()=>{
+ const trunk={...route([[0,0],[0,1],[0,2],[0,3],[0,4]]),name:'trunk',stops:[0,2,4]},tail={...route([[0,3],[0,2],[0,1]]),name:'duplicate'};
+ const r=c.stitchContinuity([trunk,tail],{pointKey:k,dist,maxKm:10});
+ assert.equal(r.routes.length,1);assert.deepEqual(r.routes[0].stops,[0,1,2,3,4]);assert.equal(r.report.changes[0].kind,'contained');assert.deepEqual(trunk.stops,[0,2,4]);
+});
+test('stitching creates continuous line on the original roads, avoids illegal or loop connections',()=>{
+ const a={...route([[0,0],[0,1],[0,2]]),name:'a'},b={...route([[0,1],[0,2],[0,3],[0,4]]),name:'b'};
+ const r=c.stitchContinuity([a,b],{pointKey:k,dist,maxKm:10});
+ assert.equal(r.routes.length,1);assert.deepEqual(r.routes[0].path,[[0,0],[0,1],[0,2],[0,3],[0,4]]);assert.deepEqual(r.routes[0].stops,[0,1,2,3,4]);
+ assert.equal(c.stitchContinuity([a,b],{pointKey:k,dist,maxKm:3}).routes.length,2);
+ assert.equal(c.stitchContinuity([a,b],{pointKey:k,dist,canReverse:()=>false}).routes.length,2);
+ assert.equal(c.stitchContinuity([a,{...b,oneWay:true}],{pointKey:k,dist}).routes.length,2);
+ assert.equal(c.stitchContinuity([a,b],{pointKey:k,dist,profile:()=>Array(24).fill(100),maxPeak:150}).routes.length,2);
+ const separated={...route([[0,3],[0,4]]),name:'gap'};
+ assert.equal(c.stitchContinuity([a,separated],{pointKey:k,dist}).routes.length,2);
+});
+test('trunks precede school additions; stitching precedes final corridor consolidation',()=>{
+ const src=require('node:fs').readFileSync(require.resolve('../www/simulation/demand.js'),'utf8');
+ assert.ok(src.indexOf('networkCorridorModel.seedPrimary')<src.indexOf('Uzupełnianie magistral dowozami'));
+ assert.ok(src.indexOf('networkCorridorModel.stitchContinuity')<src.indexOf('networkCorridorModel.consolidateNetwork'));
+ assert.match(src,/targets.school=targets.school.filter\(t=>!closedSchools.includes\(t\)\)/);
+});

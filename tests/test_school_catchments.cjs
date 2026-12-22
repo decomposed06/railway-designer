@@ -53,3 +53,23 @@ assert.deepEqual(c.lookup('0219012',addr('Świdnica','Zorzy Polarnej','12')),[])
  assert(Math.abs(records.filter(x=>x.h===h1).reduce((n,x)=>n+x.n,0)-records.filter(x=>x.h===h2).reduce((n,x)=>n+x.n,0))<=1);
  console.log('Kostrza: no OSM object or municipal polygon, rural population, 85 SIO pupils, balance OK');
 })().catch(err=>{console.error(err);process.exitCode=1});
+
+const G='0221053';
+assert.deepEqual(c.lookup(G,addr('Głuszyca','11 Listopada','5')),['68582']);
+assert.deepEqual(c.lookup(G,addr('Głuszyca','Henryka Sienkiewicza','53')),['68582']);
+assert.deepEqual(c.lookup(G,addr('Głuszyca','Kolejowa','8')),['68585']);
+for(const [locality,street,id] of [['Grzmiąca','Wiejska','68582'],['Grzmiąca','Lipowa','68585'],['Głuszyca Górna','Kłodzka','68585'],['Kolce','Pamięci Narodowej','68585'],['Łomnica','Sudecka','68585'],['Sierpnica','Widok','68585']]){
+ assert.deepEqual(c.lookup('0221055',{'addr:place':locality,'addr:city':'Głuszyca','addr:street':street}),[id]);
+}
+assert.deepEqual(c.lookup(G,addr('Głuszyca','Lipowa','5')),['68585']);
+assert.deepEqual(c.lookup(G,{'addr:place':'Grzmiąca','addr:street':'Kolejowa'}),[]);
+assert.deepEqual(c.lookup(G,{'addr:place':'Grzmiąca'}),[]);
+assert(c.isClosedSchool({name:'Szkoła Podstawowa Nr 1'},G));
+assert(c.isClosedSchool({name:'SP1 w Głuszycy Górnej'},null));
+assert(c.isClosedSchool({name:'Szkoła Podstawowa nr I'},'0221055'));
+assert(c.isClosedSchool({name:'School',street:'Kłodzka',house:'103'},G));
+assert(!c.isClosedSchool({name:'Szkoła Podstawowa Nr 1'},W));
+assert(!c.isClosedSchool({name:'Szkoła Podstawowa Nr 2'},G));
+assert(!c.isClosedSchool({name:'Szkoła Podstawowa Nr 3'},G));
+assert(!c.isClosedSchool({name:'Nowa Szkoła',street:'Kłodzka',house:'103'},G));
+console.log('Głuszyca: SP2/SP3 street and village assignments, closed SP1 scoped locally');

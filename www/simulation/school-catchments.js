@@ -3,8 +3,9 @@
  * estimates of actual attendance. Overlaps are shared equally. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.schoolCatchments=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const VERSION=2;
+ const VERSION=3;
  const documents={
+  '0221053':{name:'Głuszyca',source:'Uchwała IX/68/2019 z 25.04.2019',url:'https://www.bip.gluszyca.pl/upload/upload/rm_2018_2023/uchwa%C5%82y/Uchwa%C5%82a%20Nr%20IX.68.2019.pdf'},
   '0219063':{name:'Strzegom',source:'Uchwała 34/19 z 24.04.2019',url:'https://cdn02.sulimo.pl/media/userfiles/strzegom.pl.2/Aktualnosci/2019/08/b2a6a40831ded12bc27953a6af2ade3b.pdf'},
   '0265011':{name:'Wałbrzych',source:'Uchwała VII/73/19 z 28.03.2019',url:'https://bip.um.walbrzych.pl/attachments/download/27291'},
   '0219011':{name:'Świdnica',source:'Projekt załącznika XXIII/7 (2026), przyjęta uchwała XXIII/205/26; niezweryfikowany tekst końcowy załącznika',url:'https://radamiejska.um.swidnica.pl/attachments/article/691/07_XXIII_7_projekt%20uchwa%C5%82y.pdf'}
@@ -128,6 +129,24 @@
   ["0219011","88531","Śląska",null,37,null],
   ["0219011","88531","Wałbrzyska",null,9,null]
  ])rules.push({municipality,id,locality:cityNames[municipality],streets:[name],min,max,parity});
+ // Głuszyca: the 2019 annex includes only SP2 and SP3.
+ function gluszycaStreets(id,locality,list){for(const name of list.split(';'))rules.push({municipality:'0221053',id,locality,streets:name.split('|')});}
+ gluszycaStreets('68582','Głuszyca','11-go Listopada|11 Listopada;Bohaterów Getta;Bolesława Chrobrego|Chrobrego;Dąbrowskiego|Jarosława Dąbrowskiego|Jana Henryka Dąbrowskiego;Górnośląska;Mazurska;Niecała;Ogrodowa;Parkowa;Piastowska;Pomorska;Przemysłowa;Sienkiewicza|Henryka Sienkiewicza;Słoneczna');
+ gluszycaStreets('68582','Grzmiąca','Górska;Spółdzielców;Turystyczna;Wiejska;Zdrojowa');
+ gluszycaStreets('68585','Głuszyca','Cmentarna;Częstochowska;Dolna;Gdańska;Górna;Grunwaldzka;Kolejowa;Kościuszki|Tadeusza Kościuszki;Lawendowa;Leśna;Łomnicka;Łukasiewicza|Ignacego Łukasiewicza;Pionierów;Tulipanowa;Warszawska;Włókniarzy;Wysoka');
+ gluszycaStreets('68585','Głuszyca Górna','Dworcowa;Graniczna;Kłodzka;Zielona');
+ gluszycaStreets('68585','Grzmiąca','Lipowa');
+ gluszycaStreets('68585','Kolce','Pamięci Narodowej');
+ gluszycaStreets('68585','Łomnica','Jeżynowa;Sudecka;Trzy Strugi;Ustronie');
+ gluszycaStreets('68585','Sierpnica','Świerkowa;Widok');
+ // Explicit local correction; do not suppress a similarly named school
+ // in another municipality or an unrelated generator at the old building.
+ function isClosedSchool(t,municipality){
+  const m=String(municipality||t.municipality||'').replace(/[45]$/,'3'),n=norm(t.name);
+  if(m!=='0221053'&&!(!m&&(/\bgluszyc[ay]\b/.test(n)||/^gluszyca(?: gorna)?$/.test(norm(t.locality)))))return false;
+  return /\b(?:szkola podstawowa|sp|psp)\s*(?:(?:nr|numer)\s*)?(?:1|i)\b/.test(n)||
+   (/^(?:szkola|szkola podstawowa|school)?$/.test(n)&&street(t.street)==='klodzka'&&/^103(?:\/0)?$/.test(String(t.house||'')));
+ }
  const indexed=new Map();
  for(const r of rules){
   const k=r.municipality+'|'+norm(r.locality);
@@ -140,9 +159,19 @@
  }
  function lookup(municipality,tags={}){
   const place=norm(tags['addr:place']),city=norm(tags['addr:city']);
-  const group=indexed.get(municipality+'|'+place)||indexed.get(municipality+'|'+city)|| (cityNames[municipality]&&indexed.get(municipality+'|'+norm(cityNames[municipality])));
+  if(/^022105[45]$/.test(municipality))municipality='0221053';
+  const local=indexed.get(municipality+'|'+place);
+  if(municipality==='0221053'&&place&&!local)return [];
+  const group=local||indexed.get(municipality+'|'+city)|| (cityNames[municipality]&&indexed.get(municipality+'|'+norm(cityNames[municipality])));
+  const s=street(tags['addr:street']);
+  // Some village buildings carry the postal town as addr:city. Match a
+  // uniquely assigned street in Głuszyca only when addr:place is absent.
+  if(municipality==='0221053'&&!place&&(!city||city==='gluszyca')&&(!group||!group.has(s))&&s){
+   const ids=new Set(rules.filter(r=>r.municipality===municipality&&r.streets?.some(n=>street(n)===s)).map(r=>r.id));
+   if(ids.size===1)return [...ids];
+  }
   if(!group)return [];
-  const s=street(tags['addr:street']),raw=String(tags['addr:housenumber']||'').trim(),number=/^\d+[a-zA-Z]?(?:\/\d+[a-zA-Z]?)?$/.test(raw)?Number(raw.match(/^\d+/)[0]):null;
+  const raw=String(tags['addr:housenumber']||'').trim(),number=/^\d+[a-zA-Z]?(?:\/\d+[a-zA-Z]?)?$/.test(raw)?Number(raw.match(/^\d+/)[0]):null;
   const candidates=[...(group.get(s)||[]),...(group.get('*')||[])];
   return [...new Set(candidates.filter(r=>((r.min==null&&r.max==null&&r.parity==null)||(number!==null&&(r.min==null||number>=r.min)&&(r.max==null||number<=r.max)&&(r.parity==null||number%2===r.parity)))).map(r=>r.id))].sort();
  }
@@ -170,5 +199,5 @@
   }
   return {weights,stats};
  }
- return {VERSION,documents,lookup,householdWeights};
+ return {VERSION,documents,lookup,householdWeights,isClosedSchool};
 });

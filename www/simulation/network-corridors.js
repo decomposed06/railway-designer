@@ -268,5 +268,74 @@
   const access=routes.map(l=>l.oneWay||l.circular?null:cells(l));
   return relations.map(r=>{const a=pointKey(r.a),b=pointKey(r.b);return access.flatMap((s,i)=>s?.has(a)&&s.has(b)?[i]:[])});
  }
- return {seedPrimary,measured,discover,alternatives,price,edge,sectionProfile,consolidate,consolidateNetwork,schoolRelations,directSchoolGroups};
+ // Stitch existing road fragments before the final corridor check. A
+ // replacement follows only vertices of the two old lines, preserves their
+ // complete stop sequences (in either direction), and introduces no loop.
+ // No synthetic connector, dropped stop or fixed line-count target.
+ function stitchContinuity(routes,{pointKey=key,dist=distance,canReverse=()=>true,maxKm=Infinity,shortKm=4,profile=()=>null,maxPeak=Infinity,maxPasses=4}={}){
+  let active=routes.slice(),changes=[];
+  const cache=new WeakMap(),data=l=>{
+   if(!cache.has(l)){const keys=l.path.map(pointKey),pos=new Map(keys.map((k,i)=>[k,i]));cache.set(l,{keys,pos,unique:pos.size===keys.length})}
+   return cache.get(l);
+  };
+  const eligible=l=>!l.circular&&!l.oneWay&&!l.manualDirections&&(!l.vehicleMode||l.vehicleMode==='auto')&&Array.isArray(l.stops)&&l.stops.length>=2&&data(l).unique;
+  const orient=(l,rev)=>rev?{path:l.path.slice().reverse(),keys:data(l).keys.slice().reverse(),stops:l.stops.map(i=>l.path.length-1-i).reverse()}:{path:l.path,keys:data(l).keys,stops:l.stops};
+  function offer(a,b){
+   if(!eligible(a)||!eligible(b))return null;
+   const aProfile=profile(a),bProfile=profile(b);
+   if(aProfile?.length&&bProfile?.length&&aProfile.some((v,h)=>v+(bProfile[h]||0)>maxPeak))return null;
+   let best=null;
+   for(const [outer,inner] of [[a,b],[b,a]])for(const rev of [false,true]){
+    const A=orient(outer,false),B=orient(inner,rev),start=data(outer).pos.get(B.keys[0]);
+    if(start===undefined||start+B.keys.length>A.keys.length||!B.keys.every((k,j)=>k===A.keys[start+j]))continue;
+    const stops=[...new Set([...A.stops,...B.stops.map(j=>j+start)])].sort((a,b)=>a-b);
+    best={path:A.path,km:outer.km,stops,shared:inner.km,kind:'contained',owner:outer,score:100+inner.km};
+    break;
+   }
+   if(!best&&Math.min(a.km,b.km)<=shortKm){
+    for(const ra of [false,true])for(const rb of [false,true]){
+     const A=orient(a,ra),B=orient(b,rb),start=A.keys.lastIndexOf(B.keys[0]);
+     if(start<0)continue;
+     const overlap=A.keys.length-start;
+     if(overlap>=B.keys.length||!A.keys.slice(start).every((k,j)=>k===B.keys[j]))continue;
+     const path=A.path.concat(B.path.slice(overlap)),keys=A.keys.concat(B.keys.slice(overlap));
+     if(new Set(keys).size!==keys.length)continue;
+     const km=tripEdges(path,pointKey,dist).reduce((n,e)=>n+e.km,0);
+     if(km>maxKm||dist(path[0],path.at(-1))<.75*Math.max(dist(a.path[0],a.path.at(-1)),dist(b.path[0],b.path.at(-1))))continue;
+     const stops=[...new Set([...A.stops,...B.stops.map(j=>j+start)])].sort((x,y)=>x-y),shared=Math.max(0,a.km+b.km-km);
+     const score=10+shared-Math.min(a.km,b.km)*.25;
+     if(!best||score>best.score)best={path,km,stops,shared,kind:'through',owner:a.km>=b.km?a:b,score};
+    }
+   }
+   if(!best||best.km>maxKm)return null;
+   const {owner,path,km,stops,kind,shared,score}=best;
+   if(!canReverse(path))return null;
+   const tier=a.tier==='main'||b.tier==='main'?'main':a.tier==='secondary'||b.tier==='secondary'?'secondary':'peripheral';
+   const replacement={path,km,stops,tier,name:owner.name,color:owner.color,interval:30,vehicleType:owner.vehicleType||'solo'};
+   return {replacement,kind,shared,score};
+  }
+  for(let pass=0;pass<maxPasses;pass++){
+   const byPoint=new Map(),pairs=new Set(),offers=[];
+   active.forEach((l,i)=>{if(!eligible(l))return;for(const k of data(l).keys){if(!byPoint.has(k))byPoint.set(k,[]);byPoint.get(k).push(i)}});
+   active.forEach((l,i)=>{
+    if(!eligible(l))return;
+    for(const p of [l.path[0],l.path.at(-1)])for(const j of byPoint.get(pointKey(p))||[]){
+     if(j===i)continue;
+     const x=Math.min(i,j),y=Math.max(i,j),k=x+','+y;if(pairs.has(k))continue;pairs.add(k);
+     const o=offer(active[x],active[y]);if(o)offers.push({...o,x,y});
+    }
+   });
+   offers.sort((a,b)=>b.score-a.score||a.replacement.km-b.replacement.km);
+   const used=new Set(),merged=[];
+   for(const o of offers){
+    if(used.has(o.x)||used.has(o.y))continue;
+    used.add(o.x);used.add(o.y);merged.push(o.replacement);
+    changes.push({lines:[active[o.x].name,active[o.y].name],line:o.replacement.name,kind:o.kind,km:o.replacement.km,sharedKm:o.shared});
+   }
+   if(!merged.length)break;
+   active=active.filter((_,i)=>!used.has(i)).concat(merged);
+  }
+  return {routes:active,report:{before:routes.length,after:active.length,changes}};
+ }
+ return {seedPrimary,measured,discover,alternatives,price,edge,sectionProfile,consolidate,consolidateNetwork,schoolRelations,directSchoolGroups,stitchContinuity};
 });

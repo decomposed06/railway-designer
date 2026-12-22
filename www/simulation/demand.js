@@ -1649,18 +1649,6 @@ function candidate(a,b){const id=[key(a),key(b)].sort().join('|');if(seen.has(id
 const total=od.reduce((n,f)=>n+f.n,0);let direct=0,initialCorridors=null;
  const schoolRelations=compact?networkCorridorModel.schoolRelations(flows,poiDiagnostics,poiData.features.filter(f=>f.geometry?.type==='Point'&&['village','hamlet','town','city','suburb'].includes(f.properties?.tags?.place)&&f.properties?.tags?.name).map(f=>({p:center(f),name:f.properties.tags.name,kind:f.properties.tags.place})).filter(v=>v.p),{pointKey:key,dist,walkKm:walkingAccessModel().max}):[];
  const schoolCells=l=>planningAccess.cells(l.path,baseLineStops(l));
- if(compact){
-  await netStage('Najpierw dowozy do szkół podstawowych na wsiach · '+schoolRelations.length+' relacji');
-  for(const r of schoolRelations){
-   if(next.some(l=>{const c=schoolCells(l);return c.has(key(r.a))&&c.has(key(r.b))}))continue;
-   await pause();
-   const l=routeDemand(demandNodes(r.a),demandNodes(r.b));
-   if(!l||l.km<.35||l.km>hi||!busGraph.canReverse(l.path))continue;
-   addRoute(l,'secondary',r.n*2);
-  }
-  synchronizeStops(next);
- }
- const schoolSeedCount=next.length;
 const primary=od.slice(0,600);await netStage('Trasowanie popytu do wykrycia najbardziej obciążonych korytarzy',0,primary.length);
 for(const f of primary){const route=candidate(f.a,f.b);if(compact&&route)routedPrimary.push({route,n:f.n});if(++tested%5===0||tested===primary.length)await netStage('Trasowanie popytu do wykrycia najbardziej obciążonych korytarzy',tested,primary.length)}
 if(compact){
@@ -1671,8 +1659,21 @@ if(compact){
   addRoute(c.route,'main',gain);direct+=gain;const at=candidates.indexOf(c.route);if(at>=0)candidates.splice(at,1);
   await netStage('Najpierw magistrale · '+next.length+' · potok w próbce '+Math.round(c.peakDaily)+' podróży/dobę');
  }
- initialCorridors={lines:next.length-schoolSeedCount,schoolSeeds:schoolSeedCount,peakDaily:initialCorridors.peakDaily,sampledTrips:initialCorridors.sampledTrips,busyEdges:initialCorridors.busyEdges};
+ initialCorridors={lines:next.length,schoolSeeds:0,peakDaily:initialCorridors.peakDaily,sampledTrips:initialCorridors.sampledTrips,busyEdges:initialCorridors.busyEdges};
 }
+ if(compact){
+  await netStage('Uzupełnianie magistral dowozami do szkół podstawowych na wsiach · '+schoolRelations.length+' relacji');
+  for(const r of schoolRelations){
+   if(next.some(l=>{const c=schoolCells(l);return c.has(key(r.a))&&c.has(key(r.b))}))continue;
+   await pause();
+   const l=routeDemand(demandNodes(r.a),demandNodes(r.b));
+   if(!l||l.km<.35||l.km>hi||!busGraph.canReverse(l.path))continue;
+   addRoute(l,'secondary',r.n*2);
+  }
+  synchronizeStops(next);
+ }
+
+ if(initialCorridors)initialCorridors.schoolSeeds=next.length-initialCorridors.lines;
 // Strong generators from every purpose complement the ranked OD hubs.
 const rankedGoals=workplaces.filter(h=>h.n>0).sort((a,b)=>b.n-a.n);
 const distinctHubs=ls=>[...new Map(ls.map(h=>[h.k,h])).values()];
@@ -1903,6 +1904,16 @@ if(compact){
  // persistence, preserving every physical stop and legal feeder geometry.
  await netStage('Kontrola jednej lub dwóch linii na korytarz po odzyskaniu zasięgu');
  normalizeBaseStopLayout(next,busGraph.stopCatalogue);
+ // Replace contained lines and join short consecutive road fragments before
+ // cutting redundant corridors. Keep the union of their actual stops.
+ await netStage('Łączenie krótkich odcinków w ciągłe linie i usuwanie duplikatów');
+ const continuity=networkCorridorModel.stitchContinuity(next,{pointKey:stopKey,dist,canReverse:busGraph.canReverse,maxKm:hi,profile:l=>profiles.get(l.name),maxPeak:120*occupancyRatio*6});
+ for(const change of continuity.report.changes){
+  const [a,b]=change.lines.map(name=>profiles.get(name));
+  if(a?.length===24&&b?.length===24)profiles.set(change.line,a.map((v,h)=>v+b[h]));
+ }
+ next.splice(0,next.length,...continuity.routes);synchronizeStops(next);
+ generatorSelection.continuity=continuity.report;
  const schoolAccessCache=new WeakMap(),schoolAccess=l=>{if(!schoolAccessCache.has(l))schoolAccessCache.set(l,schoolCells(l));return schoolAccessCache.get(l)};
  const schoolCoverage=ls=>networkCorridorModel.directSchoolGroups(ls,schoolRelations,schoolAccess,key);
  const consolidated=networkCorridorModel.consolidateNetwork(next,selection.corridors,{pointKey:stopKey,dist,canReverse:busGraph.canReverse,profile:l=>profiles.get(l.name)||[],
@@ -2119,7 +2130,7 @@ function sioSchoolFlowPreview(record,position){
 function renderSioSchools(){
  sioLayer.clearLayers();
  const report=demandGenerationParameters?.gusSchoolCalibration?.registry;
- const sites=gusSchoolModel.mapSchools({registry:sioRegistry,report,diagnostics:poiDiagnostics,inScope:r=>['0219','0221','0265'].includes(String(r.municipality).slice(0,4))});
+ const sites=gusSchoolModel.mapSchools({registry:sioRegistry,report,diagnostics:poiDiagnostics,inScope:r=>['0219','0221','0265'].includes(String(r.municipality).slice(0,4))&&!schoolCatchments.isClosedSchool(r,r.municipality)});
  for(const site of sites){
   const p=site.position,records=site.records,allMatched=records.every(r=>r.matched),anyUnmatched=records.some(r=>r.reason);
   const marker=L.circleMarker(p,{pane:'sioSchools',bubblingMouseEvents:false,radius:8,color:allMatched?'#1d4ed8':anyUnmatched?'#b45309':'#6d28d9',fillColor:allMatched?'#60a5fa':anyUnmatched?'#fbbf24':'#c4b5fd',fillOpacity:.9,weight:2}).addTo(sioLayer);
@@ -2335,15 +2346,18 @@ await stage('Pobieranie danych…');const [pop,osm,work,manual,railSource]=await
 const railStations=railDemandModel.stations(osm.features,railSource.stations,railOverrides,center,cfg.railDistance),generatedRailSignature=railSignature(railStations,railSource);
 pop.features=demandAuditModel.stableRecords(pop.features);osm.features=demandAuditModel.stableRecords(osm.features);work.features=demandAuditModel.stableRecords(work.features);manual.sort((a,b)=>String(a.id)<String(b.id)?-1:String(a.id)>String(b.id)?1:0);
  await stage('Budowanie grafu drogowego…');roadGraph=demandRoadGraph(osm.features);await stage('Budowanie grafu autobusowego…');busGraph=demandRoadGraph(osm.features,true,true);const homes=new Map();let processed=0;for(const f of pop.features){if(++processed%2000===0)await stage('Agregacja mieszkańców',processed,pop.features.length);const p=center(f),n=f.properties.residents;if(!p||n<=0)continue;const k=key(p),v=homes.get(k)||{p:[0,0],n:0};v.p[0]+=p[0]*n;v.p[1]+=p[1]*n;v.n+=n;const mc=String(f.properties.municipality||'').replace(/[45]$/,'3');if(/^\d{6}[123]$/.test(mc)){if(v.municipality===undefined)v.municipality=mc;else if(v.municipality!==mc)v.municipality=null;}homes.set(k,v)}for(const g of manual){if(g.enabled===false)continue;const p=[g.lat,g.lon],n=g.residents;if(n>0){const k=key(p),v=homes.get(k)||{p:[0,0],n:0};v.p[0]+=p[0]*n;v.p[1]+=p[1]*n;v.n+=n;homes.set(k,v)}if(g.employees>0)work.features.push({id:'manual/'+g.id,geometry:{type:'Point',coordinates:[g.lon,g.lat]},properties:{kind:g.kind,employees:g.employees,shifts:g.shifts,shiftWorkers:g.shiftWorkers,transitShare:g.transitShare,name:g.name,...(g.kind==='kindergarten'?{children:g.children,childOrigins:g.childOrigins}: {})}})}for(const v of homes.values())v.p=v.p.map(x=>x/v.n);const nextResidentialHubs=[...homes].map(([k,v])=>({...v,k}));
-await stage('Wyszukiwanie celów podróży…');const officeTerritories=await officeTerritoriesReady;const preschool=kindergartenDemandModel.targets(osm.features,work.features,manual,center,dist);const targets={work:[],school:[],kindergarten:[],shop:[],clinic:[],hospital:[],office:publicOfficeModel.targets(osm.features).map(({f,...t})=>({...t,service:officeTerritories.service(t)})),tourism:[]};for(const f of work.features){const p=center(f),n=f.properties.employees;if(p&&Number(n)>0&&!preschool.skipWork.has(f.id))targets.work.push({p,id:preschool.aliases.get(f.id)??f.id,name:f.properties.name||f.id,n:Math.floor(Number(n)),shifts:f.properties.shifts,shiftWorkers:f.properties.shiftWorkers,transitShare:typeof f.properties.transitShare==='number'?f.properties.transitShare:null})}for(const f of osm.features){const p=center(f);if(!p)continue;for(const k of Object.keys(targets))if(k!=='work'&&k!=='shop'&&k!=='office'&&k!=='tourism'&&k!=='kindergarten'&&!(k==='school'&&kindergartenDemandModel.isKindergarten(f))&&f.properties.categories.includes(k))targets[k].push({p,n:1,id:f.id,name:f.properties.tags?.name||'',...(k==='school'?{street:f.properties.tags?.['addr:street'],house:f.properties.tags?.['addr:housenumber'],rspo:f.properties.tags?.['ref:RSPO']||f.properties.tags?.['ref:rspo']||f.properties.tags?.rspo,schoolType:(()=>{const v=String(f.properties.tags?.['isced:level']||'').split(';');return v.includes('3')&&!v.includes('1')?'secondary':v.includes('1')&&!v.includes('3')?'primary':undefined})()}: {})});const t=f.properties.tags||{};const name=t.name||'',special=/zamek\s+książ|andrzejówka|stara\s+kopalnia|muzeum\s+porcelany/iu.test(name);for(const [kind,match,weight] of [['tourism',special||['attraction','museum','gallery','alpine_hut'].includes(t.tourism),special?8:1]])if(match&&!targets[kind].some(v=>dist(v.p,p)<.15&&(v.name===name||!v.name||!name)))targets[kind].push({p,id:f.id,n:1,name,weight});if(f.properties.categories.includes('shop')||t.building==='mall'){const type=t.shop||'';const mall=type==='mall'||t.building==='mall';const [weight,range]=mall?[35,cfg.mallDistance]:type==='hypermarket'?[18,10]:type==='supermarket'?[8,5]:type==='discount'?[5,3]:[1,2];targets.shop.push({p,id:f.id,n:1,weight,range,mall,name:t.name||''})}}
+await stage('Wyszukiwanie celów podróży…');const officeTerritories=await officeTerritoriesReady;const preschool=kindergartenDemandModel.targets(osm.features,work.features,manual,center,dist);const targets={work:[],school:[],kindergarten:[],shop:[],clinic:[],hospital:[],office:publicOfficeModel.targets(osm.features).map(({f,...t})=>({...t,service:officeTerritories.service(t)})),tourism:[]};for(const f of work.features){const p=center(f),n=f.properties.employees;if(p&&Number(n)>0&&!preschool.skipWork.has(f.id))targets.work.push({p,id:preschool.aliases.get(f.id)??f.id,name:f.properties.name||f.id,n:Math.floor(Number(n)),shifts:f.properties.shifts,shiftWorkers:f.properties.shiftWorkers,transitShare:typeof f.properties.transitShare==='number'?f.properties.transitShare:null})}for(const f of osm.features){const p=center(f);if(!p)continue;for(const k of Object.keys(targets))if(k!=='work'&&k!=='shop'&&k!=='office'&&k!=='tourism'&&k!=='kindergarten'&&!(k==='school'&&kindergartenDemandModel.isKindergarten(f))&&f.properties.categories.includes(k))targets[k].push({p,n:1,id:f.id,name:f.properties.tags?.name||'',...(k==='school'?{locality:f.properties.tags?.['addr:place']||f.properties.tags?.['addr:city'],street:f.properties.tags?.['addr:street'],house:f.properties.tags?.['addr:housenumber'],rspo:f.properties.tags?.['ref:RSPO']||f.properties.tags?.['ref:rspo']||f.properties.tags?.rspo,schoolType:(()=>{const v=String(f.properties.tags?.['isced:level']||'').split(';');return v.includes('3')&&!v.includes('1')?'secondary':v.includes('1')&&!v.includes('3')?'primary':undefined})()}: {})});const t=f.properties.tags||{};const name=t.name||'',special=/zamek\s+książ|andrzejówka|stara\s+kopalnia|muzeum\s+porcelany/iu.test(name);for(const [kind,match,weight] of [['tourism',special||['attraction','museum','gallery','alpine_hut'].includes(t.tourism),special?8:1]])if(match&&!targets[kind].some(v=>dist(v.p,p)<.15&&(v.name===name||!v.name||!name)))targets[kind].push({p,id:f.id,n:1,name,weight});if(f.properties.categories.includes('shop')||t.building==='mall'){const type=t.shop||'';const mall=type==='mall'||t.building==='mall';const [weight,range]=mall?[35,cfg.mallDistance]:type==='hypermarket'?[18,10]:type==='supermarket'?[8,5]:type==='discount'?[5,3]:[1,2];targets.shop.push({p,id:f.id,n:1,weight,range,mall,name:t.name||''})}}
 for(const f of work.features){if(kindergartenDemandModel.isKindergarten(f))continue;const n=f.properties.students;const fixed=Number.isInteger(n)&&n>=0;if(!fixed&&!f.properties.studentOrigins?.length&&!/szkoł|szkolno|liceum|technikum|gimnazjum/i.test(f.properties.name||''))continue;const p=center(f);if(!p)continue;let t=targets.school.find(t=>t.id===f.id)||targets.school.find(t=>dist(t.p,p)<.1);if(!t){t={p,id:f.id};targets.school.push(t)}Object.assign(t,{p,id:f.id,name:f.properties.name||t.name,n:fixed?n:1,weight:fixed?n:1,capacity:fixed?n:undefined,studentOrigins:f.properties.studentOrigins||[]})}
 for(const g of manual){if(g.enabled===false||g.kind!=='school'||!(g.students>0))continue;const p=[g.lat,g.lon];const existing=targets.school.find(t=>dist(t.p,p)<.1);if(existing){existing.p=p;existing.n=g.students;existing.weight=g.students;existing.capacity=g.students;existing.studentOrigins=g.studentOrigins||[];existing.name=g.name||existing.name}else targets.school.push({p,id:'manual/'+g.id,name:g.name,n:g.students,weight:g.students,capacity:g.students,studentOrigins:g.studentOrigins||[]})}
 targets.kindergarten=preschool.targets;
 const medicalTargets=medicalDemandModel.targets(osm.features,manual,center,dist);targets.hospital=medicalTargets.filter(t=>t.kind==='hospital');targets.clinic=medicalTargets.filter(t=>t.kind==='clinic');
 // Avoid counting a named mall twice when both its building and POI are mapped.
 targets.shop=targets.shop.filter((t,i,all)=>!t.mall||!all.slice(0,i).some(u=>u.mall&&dist(t.p,u.p)<.25&&(!t.name||!u.name||t.name.toLowerCase()===u.name.toLowerCase())));
-cfg.gusSchool=gusSchool.checked;cfg.gusSchoolRegistryVersion=gusSchoolModel.VERSION;cfg.sioOriginsSignature=sioOriginSignature();let schoolData=null;
-if(cfg.gusSchool){await stage('Wczytywanie danych dojazdów uczniów GUS…');const response=await fetch('/api/gus-commuting.php?kind=school',{cache:'no-store'});if(!response.ok)throw Error('Nie można odczytać danych uczniów GUS (HTTP '+response.status+')');const data=await response.json();if(data.available!==false){if(!gusSchoolModel.valid(data))throw Error('Nieprawidłowa macierz uczniów GUS');if(!officeTerritories.available)throw Error('Import uczniów GUS wymaga granic gmin z TERYT');schoolData=data;}}
+const closedSchools=targets.school.filter(t=>schoolCatchments.isClosedSchool(t,officeTerritories.locate(t.p).municipality));
+ targets.school=targets.school.filter(t=>!closedSchools.includes(t));
+ cfg.closedSchools=closedSchools.map(t=>({id:t.id,name:t.name,position:t.p,reason:'Głuszyca: korekta nieczynnego SP1'}));
+ cfg.gusSchool=gusSchool.checked;cfg.gusSchoolRegistryVersion=gusSchoolModel.VERSION;cfg.sioOriginsSignature=sioOriginSignature();let schoolData=null;
+if(cfg.gusSchool){await stage('Wczytywanie danych dojazdów uczniów GUS…');const response=await fetch('/api/gus-commuting.php?kind=school',{cache:'no-store'});if(!response.ok)throw Error('Nie można odczytać danych uczniów GUS (HTTP '+response.status+')');const data=await response.json();if(data.available!==false){if(!gusSchoolModel.valid(data))throw Error('Nieprawidłowa macierz uczniów GUS');if(!officeTerritories.available)throw Error('Import uczniów GUS wymaga granic gmin z TERYT');schoolData={...data,...(data.schools?{schools:data.schools.filter(r=>!schoolCatchments.isClosedSchool(r,r.municipality))}:{})};}}
 let schoolRegistryReport=null;
 if(schoolData?.schools?.length){await stage('Dopasowanie szkół do wykazu SIO/RSPO…');const result=gusSchoolModel.matchRegister({schools:targets.school,registry:schoolData.schools,originOverrides:sioOrigins,municipalities:[...new Set(nextResidentialHubs.map(h=>h.municipality||officeTerritories.locate(h.p).municipality))],locate:p=>officeTerritories.locate(p).municipality,typeOf:t=>gusSchoolModel.schoolType(t,generatorOverrides[travellerShareModel.generatorKey('school',t.id)],travellerShareModel.schoolType),distance:dist});targets.school=result.schools;schoolRegistryReport=result.report;}
 let seed=123456;const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};const round=x=>Math.floor(x)+(random()<x%1?1:0);
