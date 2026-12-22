@@ -30,6 +30,8 @@ def categories(t, road=False):
     if "shop" in t or t.get("building") == "mall": c.append("shop")
     if "office" in t or "industrial" in t or t.get("landuse") in ("industrial","commercial","retail"): c.append("workplace")
     if "public_transport" in t or t.get("highway") == "bus_stop": c.append("transit")
+    # Keep physical turnbacks distinct from ordinary passenger stops.
+    if t.get("highway") in ("turning_circle", "turning_loop") or t.get("amenity") == "bus_station": c.append("turnback")
     if t.get("railway") in ("station","halt"): c.append("rail")
     # Retain named institutions even if OSM has not yet tagged them as office=government.
     name = "".join(ch for ch in unicodedata.normalize("NFD", t.get("name", "").lower()) if not unicodedata.combining(ch)).replace("ł", "l")
