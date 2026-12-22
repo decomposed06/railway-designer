@@ -21,8 +21,15 @@ def norm(s):
 def street(s):
     return re.sub(r'^(?:ul|al|pl) ', '', norm(s))
 
+def house_number(s):
+    return re.sub(r'\s+', '', str(s or '').casefold().replace('–', '-').replace('—', '-'))
+
 def exact_point(record, reply):
-    """Reject centroids, fuzzy or competing addresses and wrong municipalities."""
+    """Reject centroids, different or competing addresses and wrong municipalities.
+
+    UUG accuracy is textual similarity to the query, not spatial precision.
+    Exact structured locality, street, number and TERYT are mandatory.
+    """
     if reply.get('type') != 'address' or not record.get('house'):
         return None
     results = reply.get('results', {})
@@ -35,9 +42,8 @@ def exact_point(record, reply):
             continue
         if (norm(r.get('city')) != norm(record.get('locality'))
             or street(r.get('street')) != street(record.get('street'))
-            or norm(r.get('number')) != norm(record['house'])
-            or str(r.get('teryt'))[:6] != record['municipality'][:6]
-            or str(r.get('accuracy')) not in ('1', '1.0')):
+            or house_number(r.get('number')) != house_number(record['house'])
+            or str(r.get('teryt'))[:6] != record['municipality'][:6]):
             continue
         try:
             lat, lon = float(r['y']), float(r['x'])
@@ -48,13 +54,35 @@ def exact_point(record, reply):
     return list(next(iter(points))) if len(points) == 1 else None
 
 def address(r):
-    return (r['locality']+', '+r['street']+' '+r['house']) if r['street'] else r['locality']+' '+r['house']
+    name = re.sub(r'^\s*(?:ul|al|pl)\.?\s+', '', r['street'], flags=re.IGNORECASE).strip()
+    return (r['locality']+', '+name+' '+r['house']) if name else r['locality']+' '+r['house']
 
 def query(r):
     params = urllib.parse.urlencode({'request':'GetAddress','address':address(r),'srid':'4326'})
     req = urllib.request.Request(BASE+'?'+params, headers={'User-Agent':'Phototrans-Designer/SIO-address-import'})
     with urllib.request.urlopen(req, timeout=20) as res:
         return json.load(res)
+
+def resolve_point(r, lookup):
+    point = exact_point(r, lookup(r))
+    if point:
+        return point, 'GUGiK UUG – dokładny punkt adresowy EPSG:4326'
+    # Some SIO campuses use an address range. Only accept two confirmed
+    # endpoint addresses in close proximity, without fabricating a centroid.
+    match = re.fullmatch(r'(\d+)-(\d+)', house_number(r['house']))
+    if not match or int(match[1]) >= int(match[2]):
+        return None, None
+    ends = [{**r, 'house': num} for num in match.groups()]
+    a, b = [exact_point(e, lookup(e)) for e in ends]
+    if a and b:
+        dy = (b[0]-a[0])*111_320
+        dx = (b[1]-a[1])*111_320*math.cos(math.radians((a[0]+b[0])/2))
+        if math.hypot(dx, dy) <= 100:
+            return a, f'GUGiK UUG – zakres adresów {r["house"]}, potwierdzone oba końce; punkt nr {ends[0]["house"]}'
+    return None, None
+
+class RequestLimit(Exception):
+    pass
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -70,15 +98,12 @@ def main():
     if not isinstance(schools, list):
         p.error('Brak wykazu SIO w pliku wejściowym')
     cache = {}; added = failed = attempted = 0
-    for r in schools:
-        if not any(r['municipality'].startswith(m) for m in a.municipality) or r.get('position'):
-            continue
-        if not r.get('locality') or not r.get('house'):
-            continue
+    def lookup(r):
+        nonlocal attempted
         k = (r['municipality'], address(r))
         if k not in cache:
             if a.limit and attempted >= a.limit:
-                break
+                raise RequestLimit
             attempted += 1
             try:
                 cache[k] = query(r)
@@ -86,10 +111,20 @@ def main():
                 print(f"RSPO {r['id']}: {e}", file=sys.stderr)
                 cache[k] = {}
             time.sleep(.25)
-        point = exact_point(r, cache[k])
+        return cache[k]
+
+    for r in schools:
+        if not any(r['municipality'].startswith(m) for m in a.municipality) or r.get('position'):
+            continue
+        if not r.get('locality') or not r.get('house'):
+            continue
+        try:
+            point, source = resolve_point(r, lookup)
+        except RequestLimit:
+            break
         if point:
             r['position'] = point
-            r['positionSource'] = 'GUGiK UUG – dokładny punkt adresowy EPSG:4326'
+            r['positionSource'] = source
             added += 1
         else:
             failed += 1

@@ -15,8 +15,26 @@ class ExactAddressTests(unittest.TestCase):
     def test_exact_address(self):
         self.assertEqual(m.exact_point(self.school,self.reply(self.row)),[50.9821841,16.2664464])
     def test_no_centroids_or_other_municipalities(self):
-        for changed in ({'number':''},{'number':'23'},{'teryt':'021905'},{'accuracy':'0.9'},{'city':'Kostrzyn'},{'x':'644000','y':'499000'}):
+        for changed in ({'number':''},{'number':'23'},{'teryt':'021905'},{'city':'Kostrzyn'},{'x':'644000','y':'499000'}):
             self.assertIsNone(m.exact_point(self.school,self.reply({**self.row,**changed})))
+    def test_query_prefix_and_text_similarity(self):
+        self.assertEqual(m.address(self.school),'Kostrza, Stefana Żeromskiego 22')
+        self.assertEqual(m.exact_point(self.school,self.reply({**self.row,'accuracy':'0.875'})),[50.9821841,16.2664464])
+    def test_range(self):
+        school = {**self.school,'house':'22–24'}
+        def lookup(r):
+            if r['house']=='22':
+                return self.reply(self.row)
+            if r['house']=='24':
+                return self.reply({**self.row,'number':'24','x':'16.2665'})
+            return self.reply()
+        point, source = m.resolve_point(school,lookup)
+        self.assertEqual(point,[50.9821841,16.2664464])
+        self.assertIn('zakres',source)
+        self.assertIsNone(m.resolve_point(school,lambda r: lookup(r) if r['house']!='24' else self.reply())[0])
+        self.assertIsNone(m.resolve_point(school,lambda r: lookup(r) if r['house']!='24' else self.reply({**self.row,'number':'24','x':'16.29'}))[0])
+    def test_distinct_number_punctuation(self):
+        self.assertIsNone(m.exact_point({**self.school,'house':'22-24'},self.reply({**self.row,'number':'22/24'})))
     def test_ambiguous_point(self):
         self.assertIsNone(m.exact_point(self.school,self.reply(self.row,{**self.row,'x':'16.267'})))
     def test_streetless(self):
