@@ -66,7 +66,11 @@ def exact_point(record, reply):
 
 def address(r):
     name = re.sub(r'^\s*(?:ul|al|pl)\.?\s+', '', r['street'], flags=re.IGNORECASE).strip()
-    return (r['locality']+', '+name+' '+r['house']) if name else r['locality']+' '+r['house']
+    house = r['house']
+    # UUG understands 35B, but may return no result for 35 B.
+    if re.fullmatch(r'\s*\d+\s*[a-zA-Z]?\s*', house):
+        house = house_number(house).upper()
+    return (r['locality']+', '+name+' '+house) if name else r['locality']+' '+house
 
 def query(r):
     params = urllib.parse.urlencode({'request':'GetAddress','address':address(r),'srid':'4326'})
@@ -96,15 +100,24 @@ def resolve_point(r, lookup):
     # Some SIO campuses use an address range. Only accept two confirmed
     # endpoint addresses in close proximity, without fabricating a centroid.
     match = re.fullmatch(r'(\d+)-(\d+)', house_number(r['house']))
-    if not match or int(match[1]) >= int(match[2]):
-        return None, None
-    ends = [{**r, 'house': num} for num in match.groups()]
+    if match and int(match[1]) < int(match[2]):
+        numbers = match.groups()
+        label = 'zakres adresów'
+    else:
+        pair = re.fullmatch(r'\s*(\d+\s*[a-z]?)\s+(?:i|oraz)\s+(\d+\s*[a-z]?)\s*', r['house'], re.IGNORECASE)
+        if not pair:
+            return None, None
+        numbers = tuple(house_number(n).upper() for n in pair.groups())
+        if numbers[0] == numbers[1]:
+            return None, None
+        label = 'dwa adresy'
+    ends = [{**r, 'house': num} for num in numbers]
     a, b = [exact_point(e, lookup(e)) for e in ends]
     if a and b:
         dy = (b[0]-a[0])*111_320
         dx = (b[1]-a[1])*111_320*math.cos(math.radians((a[0]+b[0])/2))
         if math.hypot(dx, dy) <= 100:
-            return a, f'GUGiK UUG – zakres adresów {r["house"]}, potwierdzone oba końce; punkt nr {ends[0]["house"]}'
+            return a, f'GUGiK UUG – {label} {r["house"]}, potwierdzone oba końce; punkt nr {ends[0]["house"]}'
     return None, None
 
 class RequestLimit(Exception):

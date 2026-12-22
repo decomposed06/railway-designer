@@ -37,6 +37,18 @@ class ExactAddressTests(unittest.TestCase):
         self.assertIsNone(m.resolve_point(school,lambda r: lookup(r) if r['house']!='24' else self.reply({**self.row,'number':'24','x':'16.29'}))[0])
     def test_distinct_number_punctuation(self):
         self.assertIsNone(m.exact_point({**self.school,'house':'22-24'},self.reply({**self.row,'number':'22/24'})))
+    def test_two_building_numbers(self):
+        school = dict(municipality='0265011', locality='Wałbrzych', street='Armii Krajowej', house='35A i 35 B')
+        a = dict(city='Wałbrzych',street='Armii Krajowej',number='35A',teryt='026501',x='16.2855519925685',y='50.7851835998518')
+        b = {**a,'number':'35B','x':'16.2858029274427','y':'50.7854408346382'}
+        def lookup(r):
+            return self.reply(a) if r['house']=='35A' else self.reply(b) if r['house']=='35B' else self.reply()
+        point, source = m.resolve_point(school,lookup)
+        self.assertEqual(point,[50.7851836,16.285552])
+        self.assertIn('dwa adresy',source)
+        self.assertEqual(m.address({**school,'house':'35 B'}),'Wałbrzych, Armii Krajowej 35B')
+        self.assertIsNone(m.resolve_point(school,lambda r: lookup(r) if r['house']!='35B' else self.reply())[0])
+        self.assertIsNone(m.resolve_point(school,lambda r: lookup(r) if r['house']!='35B' else self.reply({**b,'x':'16.30'}))[0])
     def test_verified_campuses(self):
         for r, expected in [
             (dict(id='88513',municipality='0219032',locality='Roztoka',street='ul. Jana Pawła II',house='7/9'),[50.9593750,16.2270094]),
