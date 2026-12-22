@@ -1,5 +1,7 @@
 import importlib.util
 import unittest
+from unittest.mock import patch
+import io
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location('geocode', Path(__file__).resolve().parents[1] / 'scripts/geocode-gus-schools.py')
@@ -35,6 +37,17 @@ class ExactAddressTests(unittest.TestCase):
         self.assertIsNone(m.resolve_point(school,lambda r: lookup(r) if r['house']!='24' else self.reply({**self.row,'number':'24','x':'16.29'}))[0])
     def test_distinct_number_punctuation(self):
         self.assertIsNone(m.exact_point({**self.school,'house':'22-24'},self.reply({**self.row,'number':'22/24'})))
+    def test_verified_campuses(self):
+        for r, expected in [
+            (dict(id='88513',municipality='0219032',locality='Roztoka',street='ul. Jana Pawła II',house='7/9'),[50.9593750,16.2270094]),
+            (dict(id='26063',municipality='0219063',locality='Strzegom',street='ul. Aleja Wojska Polskiego',house='3-5'),[50.9607632,16.3499531]),
+        ]:
+            self.assertEqual(m.resolve_point(r,lambda _: self.fail('unexpected request'))[0],expected)
+            self.assertIsNone(m.resolve_point({**r,'id':'other'},lambda _: self.reply())[0])
+    def test_retry_invalid_json(self):
+        with patch.object(m.urllib.request,'urlopen',side_effect=[io.BytesIO(b''),io.BytesIO(b'{"type":"address"}')]) as request, patch.object(m.time,'sleep'):
+            self.assertEqual(m.query(self.school),{'type':'address'})
+            self.assertEqual(request.call_count,2)
     def test_ambiguous_point(self):
         self.assertIsNone(m.exact_point(self.school,self.reply(self.row,{**self.row,'x':'16.267'})))
     def test_streetless(self):

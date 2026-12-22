@@ -7,11 +7,22 @@ import re
 import sys
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 BASE = 'https://services.gugik.gov.pl/uug/'
+# Published campus addresses independently confirmed with GUGiK address points.
+# Representative building points, not calculated campus centroids.
+VERIFIED_CAMPUSES = {
+    # https://dobromierz.pl/szkola-podstawowa-w-roztoce.html
+    ('88513', '0219032', 'roztoka', 'jana pawla ii', '7/9'):
+        ([50.9593750, 16.2270094], 'GUGiK UUG nr 7 (nr 9 potwierdzony); adres szkoły 7/9 – Gmina Dobromierz'),
+    # https://www.psp4.strzegom.pl/kontakt/
+    ('26063', '0219063', 'strzegom', 'aleja wojska polskiego', '3-5'):
+        ([50.9607632, 16.3499531], 'GUGiK UUG nr 3; adres szkoły 3-5 – PSP nr 4 Strzegom'),
+}
 
 def norm(s):
     s = str(s or '').lower().replace('ł', 'l')
@@ -60,10 +71,25 @@ def address(r):
 def query(r):
     params = urllib.parse.urlencode({'request':'GetAddress','address':address(r),'srid':'4326'})
     req = urllib.request.Request(BASE+'?'+params, headers={'User-Agent':'Phototrans-Designer/SIO-address-import'})
-    with urllib.request.urlopen(req, timeout=20) as res:
-        return json.load(res)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as res:
+                data = json.load(res)
+                if not isinstance(data, dict):
+                    raise ValueError('Nieprawidłowa odpowiedź JSON GUGiK')
+                return data
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                raise
+        except (OSError, ValueError):
+            if attempt == 2:
+                raise
+        time.sleep(2**attempt)
 
 def resolve_point(r, lookup):
+    campus = VERIFIED_CAMPUSES.get((str(r.get('id')), r['municipality'], norm(r.get('locality')), street(r.get('street')), house_number(r['house'])))
+    if campus:
+        return campus
     point = exact_point(r, lookup(r))
     if point:
         return point, 'GUGiK UUG – dokładny punkt adresowy EPSG:4326'
