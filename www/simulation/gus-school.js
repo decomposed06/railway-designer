@@ -65,6 +65,25 @@
   }
   return [...sites.values()];
  }
+ // Resolve an RSPO marker against the generated demand, not its map cell.
+ // A marker may have no OSM object or the old snapshot may lack match metadata.
+ function schoolFlowView({record,diagnostics={},flows=[]}){
+  const rspoIds=String(record?.id||'').split(/,\s*/).filter(id=>/^\d+$/.test(id));
+  const candidates=new Set();
+  if(record?.generatorId!=null)candidates.add(String(record.generatorId));
+  for(const id of rspoIds)candidates.add('sio/'+id);
+  for(const [id,d] of Object.entries(diagnostics)){
+   if(d?.rspoIds?.some(v=>rspoIds.includes(String(v))))candidates.add(id);
+  }
+  const byId=new Map();
+  for(const f of flows)if(f.kind==='school'&&f.poiId!=null&&candidates.has(String(f.poiId))){
+   const id=String(f.poiId);if(!byId.has(id))byId.set(id,[]);byId.get(id).push(f);
+  }
+  const generatorId=[...candidates].find(id=>byId.has(id))??[...candidates].find(id=>Object.hasOwn(diagnostics,id))??record?.generatorId??null;
+  const records=byId.get(String(generatorId))||[],d=generatorId!=null?diagnostics[generatorId]:null;
+  const sharedIds=d?.rspoIds?.map(String)||rspoIds;
+  return {generatorId,records,trips:records.reduce((n,f)=>n+Number(f.n||0),0),shared:sharedIds.length>1,sharedIds,position:d?.position??null};
+ }
  function normalizeOrigins(input){
   const out={};
   for(const [id,list] of Object.entries(input||{})){
@@ -314,5 +333,5 @@
   const out=[...relations.values()].map(({plan,...r})=>({...r,assigned:r.manual+r.automatic,delta:r.manual+r.automatic-r.target}));
   return {schoolYear:data.schoolYear,suppressionBelow:data.suppressionBelow,relations:out,externalOut,externalIn,localAssigned,catchments:correction,unassigned:[...budget.values()].reduce((a,b)=>a+b,0),unknownSchools:schools.filter(t=>!types.includes(tt.get(t))).length};
  }
- return {VERSION,valid,schoolType,assign,matchRegister,mapSchools,normalizeOrigins};
+ return {VERSION,valid,schoolType,assign,matchRegister,mapSchools,schoolFlowView,normalizeOrigins};
 });
