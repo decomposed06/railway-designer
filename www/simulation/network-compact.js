@@ -207,19 +207,42 @@
  // candidate. Identical choice sets collapse into one constraint. If the
  // input is very large, protect a reference route instead of dropping a
  // coverage constraint; the bound limits the model, not the route count.
+ // A protection group that is a superset of another group is redundant:
+ // covering the narrower group covers both. Compress exact constraints
+ // before resorting to fixed baseline routes under the technical budget.
+ function minimalGroups(groups,maxChecks=2000000){
+  const retained=[],byFirst=new Map();let checks=0;
+  const sorted=[...new Map(groups.map(g=>{const ids=[...new Set(g)].sort((a,b)=>a-b);return [ids.join(','),ids]})).values()].sort((a,b)=>a.length-b.length||a[0]-b[0]);
+  for(const g of sorted){
+   let redundant=false;
+   const lookup=new Set(g);
+   if(checks<maxChecks)outer:for(const i of g){
+    for(const shorter of byFirst.get(i)||[]){
+     if(++checks>maxChecks)break outer;
+     if(shorter.every(j=>lookup.has(j))){redundant=true;break outer}
+    }
+   }
+   if(redundant)continue;
+   retained.push(g);if(!byFirst.has(g[0]))byFirst.set(g[0],[]);byFirst.get(g[0]).push(g);
+  }
+  return retained;
+ }
  function coverageGroups(planning,population,baselineCount,{maxGroups=2500,maxRefs=200000}={}){
   const byCell=new Map();
   planning.forEach((l,i)=>{for(const k of l.cells){if(!population.has(k))continue;if(!byCell.has(k))byCell.set(k,[]);byCell.get(k).push(i)}});
-  const groups=new Map(),fixed=new Set();let residents=0,cells=0,refs=0;
+  const unique=new Map();let residents=0,cells=0,refs=0;
   for(const [k,ids] of byCell){
    const ref=ids.find(i=>i<baselineCount);if(ref===undefined)continue;
    residents+=population.get(k);cells++;
-   if(ids.some(i=>fixed.has(i)))continue;
-   const signature=ids.join(',');if(groups.has(signature))continue;
-   if(groups.size>=maxGroups||refs+ids.length>maxRefs){fixed.add(ref);continue}
-   groups.set(signature,ids);refs+=ids.length;
+   unique.set(ids.join(','),ids);
   }
-  return {groups:[...groups.values()].filter(g=>!g.some(i=>fixed.has(i))).concat([...fixed].map(i=>[i])),residents,cells,fixed:fixed.size};
+  const compact=minimalGroups([...unique.values()]),groups=[],fixed=new Set();
+  for(const ids of compact){
+   if(ids.some(i=>fixed.has(i)))continue;
+   if(groups.length>=maxGroups||refs+ids.length>maxRefs){fixed.add(ids.find(i=>i<baselineCount));continue}
+   groups.push(ids);refs+=ids.length;
+  }
+  return {groups:groups.filter(g=>!g.some(i=>fixed.has(i))).concat([...fixed].map(i=>[i])),residents,cells,fixed:fixed.size,uniqueGroups:unique.size,compressedGroups:compact.length};
  }
  // An unused line is only a direct duplicate if all its directed stop
  // sequences are contained in an active line. Counting overlapping road
@@ -267,5 +290,5 @@
   return {ok:fraction<=loss+1e-8,baseServed:base.served,served:trial.served,lost,fraction,
    directShare:trial.served>0?trial.direct/trial.served:0,weightedId:base.weightedId};
  }
- return {settings,join,candidates,verifyQuality,profile,estimateService,combinedProfile,recoveryOrder,directionalRoutes,extendTerminal,extensionService,branchCandidates,coverageGroups,containsStops};
+ return {settings,join,candidates,verifyQuality,profile,estimateService,combinedProfile,recoveryOrder,directionalRoutes,extendTerminal,extensionService,branchCandidates,coverageGroups,minimalGroups,containsStops};
 });

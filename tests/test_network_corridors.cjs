@@ -170,3 +170,19 @@ test('trunks precede school additions; stitching precedes final corridor consoli
  assert.ok(src.indexOf('networkCorridorModel.stitchContinuity')<src.indexOf('networkCorridorModel.consolidateNetwork'));
  assert.match(src,/targets.school=targets.school.filter\(t=>!closedSchools.includes\(t\)\)/);
 });
+
+test('exact coverage compression avoids pinning unnecessary baseline routes',()=>{
+ const compact=require('../www/simulation/network-compact.js');
+ const routes=[{cells:new Set(['a','b','c'])},{cells:new Set(['b','d'])},{cells:new Set(['c','d'])}];
+ const population=new Map([['a',1],['b',10],['c',20],['d',30]]);
+ const c=compact.coverageGroups(routes,population,3,{maxGroups:2,maxRefs:4});
+ assert.equal(c.cells,4);assert.equal(c.residents,61);
+ assert.equal(c.uniqueGroups,4);assert.equal(c.compressedGroups,2);assert.equal(c.fixed,0);
+ assert.deepEqual(c.groups,[[0],[1,2]]);
+ // Every possible choice satisfies the original and compressed constraints
+ // identically; compression must not hide a gap in population access.
+ for(let mask=0;mask<8;mask++){
+  const chosen=new Set([0,1,2].filter(i=>mask&(1<<i)));
+  assert.equal(c.groups.every(g=>g.some(i=>chosen.has(i))),[...population.keys()].every(k=>routes.some((r,i)=>chosen.has(i)&&r.cells.has(k))));
+ }
+});
