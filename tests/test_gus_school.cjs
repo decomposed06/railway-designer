@@ -49,3 +49,18 @@ const assert=require('node:assert/strict'),m=require('../www/simulation/gus-scho
  assert(!ambiguous.schools.some(s=>s.id==='sio/25130'));
  console.log('SIO geocoded schools: Kostrza, Jaroszów, existing targets, territorial filtering OK');
 }
+{
+ const registry=[
+  {id:'25130',municipality:'0219063',locality:'Kostrza',street:'ul. Stefana Żeromskiego',house:'22',name:'SP Kostrza',kind:'primary',students:85},
+  {id:'52969',municipality:'0219072',locality:'Mokrzeszów',street:'',house:'23A',name:'SP Mokrzeszów',kind:'primary',students:116},
+  {id:'104455',municipality:'0219072',locality:'Mokrzeszów',street:'',house:'111',name:'Technikum',kind:'secondary',students:162},
+  {id:'104456',municipality:'0219072',locality:'Mokrzeszów',street:'',house:'111',name:'Branżowa',kind:'secondary',students:26}
+ ];
+ const fresh=m.mapSchools({registry});assert.equal(fresh.length,3);assert.equal(fresh.flatMap(s=>s.records).length,4);assert(fresh.every(s=>s.records.every(r=>!r.matched)));
+ const report={matched:[{id:'osm/1',name:'Zespół szkół',rspoIds:['104455','104456'],students:188,kind:'secondary'}],unmatched:[{id:'25130',reason:'niejednoznaczny obiekt'}]};
+ const diagnostics={'osm/1':{position:[50.849255,16.368871]}};
+ const sites=m.mapSchools({registry,report,diagnostics});assert.equal(sites.find(s=>s.records.length===2).records.filter(r=>r.matched).length,2);assert.equal(sites.find(s=>s.records[0].id==='25130').records[0].reason,'niejednoznaczny obiekt');
+ assert.equal(m.mapSchools({registry,report,diagnostics,inScope:r=>r.locality==='Mokrzeszów'}).length,2);
+ assert.equal(m.mapSchools({report,diagnostics}).length,1);
+ console.log('SIO map: visible before assignment, campus grouping, matched and unresolved school status OK');
+}

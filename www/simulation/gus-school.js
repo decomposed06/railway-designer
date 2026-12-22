@@ -14,6 +14,10 @@
  // Registry coordinates are optional. Never invent locations for unverified addresses.
  // GUGiK UUG exact address lookups (EPSG:4326, 2026-12-21).
  const verifiedPosition=r=>{
+  if(r.municipality==='0219072'&&norm(r.locality)==='mokrzeszow'&&!norm(r.street)){
+   if(r.id==='52969'&&norm(r.house)==='23a')return [50.8486340134383,16.3709311458559];
+   if(['104455','104456'].includes(r.id)&&norm(r.house)==='111')return [50.8492553419427,16.3688711999771];
+  }
   if(r.municipality!=='0219063')return null;
   if(r.id==='25130'&&norm(r.locality)==='kostrza'&&norm(r.street).endsWith('zeromskiego')&&norm(r.house)==='22')return [50.9821841334548,16.2664464339992];
   if(r.id==='122365'&&norm(r.locality)==='jaroszow'&&!norm(r.street)&&norm(r.house)==='98')return [50.9882846303353,16.4176739533297];
@@ -31,6 +35,34 @@
  function sameAddress(t,r){
   const street=norm(t.street).replace(/^(ul|al|pl) /,''),house=norm(t.house);
   return street&&house&&street===norm(r.street).replace(/^(ul|al|pl) /,'')&&house===norm(r.house);
+ }
+ // Map records are independent of demand generation. A school may have a
+ // confirmed address and a missing/ambiguous generator in the last snapshot.
+ function mapSchools({registry=[],report=null,diagnostics={},inScope=()=>true}={}){
+  const matched=new Map(),unmatched=new Map(),seen=new Set(),sites=new Map();
+  for(const t of report?.matched||[])for(const id of t.rspoIds||[])matched.set(String(id),t);
+  for(const r of report?.unmatched||[])unmatched.set(String(r.id),r.reason);
+  const position=r=>validPosition(r.position)?r.position:verifiedPosition(r);
+  function put(p,record){
+   const k=p.map(v=>v.toFixed(5)).join(',');
+   if(!sites.has(k))sites.set(k,{position:p,records:[]});
+   sites.get(k).records.push(record);
+  }
+  for(const r of registry){
+   if(!inScope(r))continue;
+   const id=String(r.id),m=matched.get(id),d=m&&diagnostics[m.id],p=position(r)||(validPosition(d?.position)?d.position:null);
+   if(!p)continue;
+   seen.add(id);
+   put(p,{id,name:r.name,students:r.students,locality:r.locality,street:r.street,house:r.house,kind:r.kind,generatorId:m?.id??null,reason:unmatched.get(id)||null,matched:!!m&&!!d});
+  }
+  // Old snapshots still show their calibrated generators when the current
+  // register cannot be downloaded, without claiming per-school allocations.
+  for(const t of report?.matched||[]){
+   const ids=(t.rspoIds||[]).map(String),d=diagnostics[t.id];
+   if(!ids.length||ids.some(id=>seen.has(id))||!validPosition(d?.position))continue;
+   put(d.position,{id:ids.join(', '),name:t.name,students:t.students,kind:t.kind,generatorId:t.id,matched:true,reason:null});
+  }
+  return [...sites.values()];
  }
  function matchRegister({schools,registry,locate,typeOf,distance,municipalities=[]}){
   const groups=new Map(),claimed=new Map(),unmatched=[],duplicate=new Set(),matched=[],added=[];
@@ -151,5 +183,5 @@
   const out=[...relations.values()].map(({plan,...r})=>({...r,assigned:r.manual+r.automatic,delta:r.manual+r.automatic-r.target}));
   return {schoolYear:data.schoolYear,suppressionBelow:data.suppressionBelow,relations:out,externalOut,externalIn,localAssigned,unassigned:[...budget.values()].reduce((a,b)=>a+b,0),unknownSchools:schools.filter(t=>!types.includes(tt.get(t))).length};
  }
- return {valid,schoolType,assign,matchRegister};
+ return {valid,schoolType,assign,matchRegister,mapSchools};
 });
