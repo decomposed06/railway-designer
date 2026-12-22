@@ -1,7 +1,7 @@
 /* GUS/SIO intermunicipal school OD quotas. Manual assignments have precedence. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.gusSchoolModel=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const VERSION=2,types=['primary','secondary'],code=x=>/^\d{6}[123]$/.test(String(x))?String(x):null,key=(t,a,b)=>[t,a,b].join('|');
+ const VERSION=3,types=['primary','secondary'],code=x=>/^\d{6}[123]$/.test(String(x))?String(x):null,key=(t,a,b)=>[t,a,b].join('|');
  function valid(d){return d?.version===1&&(!d.schools||Array.isArray(d.schools)&&d.schools.every(r=>typeof r.id==='string'&&code(r.municipality)&&types.includes(r.kind)&&typeof r.name==='string'&&Number.isSafeInteger(r.students)&&r.students>=0))&&/^\d{4}\/\d{4}$/.test(d.schoolYear)&&types.every(t=>Array.isArray(d.flows?.[t])&&d.flows[t].length&&d.flows[t].every(v=>Array.isArray(v)&&v.length===3&&code(v[0])&&code(v[1])&&v[0]!==v[1]&&Number.isSafeInteger(v[2])&&v[2]>=3))}
  function schoolType(t,override,infer){
   if(t.rspoIds?.length)return t.schoolType;
@@ -181,7 +181,7 @@
   });
   return {schools:final,report:{matched,unmatched:unmatched.filter(r=>!accepted.has(r.id)),added,recovered,manualConflicts,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id)}};
  }
- async function assign({data,budget,schools,manual=[],locate,typeOf,distance,emit,stage=async()=>{},populationUnits={}}){
+ async function assign({data,budget,schools,manual=[],locate,typeOf,distance,emit,stage=async()=>{},populationUnits={},catchments=null}){
   if(!valid(data))throw Error('Nieprawidłowa macierz uczniów GUS');
   const homes=[...budget.keys()],hc=new Map(homes.map(h=>[h,code(locate(h.p))])),tc=new Map(schools.map(t=>[t,code(locate(t.p))])),tt=new Map(schools.map(t=>[t,typeOf(t)]));
   const population=new Map(),homeGroups=new Map(),schoolGroups=new Map(),relations=new Map(),used=new Map(),initial=new Map(budget);
@@ -222,6 +222,31 @@
   const localPrimary=new Map();
   for(const h of homes){const cap=budget.get(h),u=used.get(h)||{primary:0,secondary:0};localPrimary.set(h,Math.min(cap,Math.max(0,Math.round((initial.get(h)||0)*2/3)-u.primary)))}
   let localAssigned=0;
+  // Address corrections apply only to residual local primary-school pupils.
+  // Manual assignments and published cross-gmina flows have already been honored.
+  const correction=catchments?{...catchments.stats,requested:0,assigned:0,capacityFallback:0,bySchool:[]}:null;
+  if(catchments){
+   const byId=new Map(),totals=new Map(),carry=new Map();
+   for(const t of schools)if(tt.get(t)==='primary')for(const id of t.rspoIds||[])byId.set(String(id),t);
+   for(const h of homes){
+    const w=catchments.weights.get(h),p=localPrimary.get(h);if(!w||!p||!h.n)continue;
+    const shares=[...w].map(([id,res])=>({id,desired:p*res/h.n})).filter(v=>v.desired>0);
+    const total=Math.min(p,Math.round(shares.reduce((n,x)=>n+x.desired,0)));
+    for(const x of shares)x.n=Math.floor(x.desired);
+    let remaining=total-shares.reduce((n,x)=>n+x.n,0);
+    shares.sort((a,b)=>(b.desired%1)-(a.desired%1)||(carry.get(b.id)||0)-(carry.get(a.id)||0)||a.id.localeCompare(b.id));
+    for(let i=0;i<remaining&&i<shares.length;i++)shares[i].n++;
+    for(const x of shares){
+     carry.set(x.id,(carry.get(x.id)||0)+x.desired-x.n);
+     const t=byId.get(x.id),n=t&&hc.get(h)===tc.get(t)?Math.min(x.n,budget.get(h),localPrimary.get(h),available(t)):0;
+     if(!totals.has(x.id))totals.set(x.id,{rspo:x.id,name:t?.name||null,requested:0,assigned:0});
+     const row=totals.get(x.id);row.requested+=x.n;row.assigned+=n;
+     correction.requested+=x.n;correction.assigned+=n;
+     if(n){take(h,t,n);localPrimary.set(h,localPrimary.get(h)-n);localAssigned+=n}
+    }
+   }
+   correction.capacityFallback=correction.requested-correction.assigned;correction.bySchool=[...totals.values()];
+  }
   for(const [a,H] of homeGroups){
    for(const kind of types){
     const T=schoolGroups.get(key(kind,'',a))||[],e=edges(H,T,kind==='primary'?5:25);
@@ -236,7 +261,7 @@
   const fallback=edges(homes.filter(h=>!hc.get(h)),schools,5);
   for(const fixed of [true,false])for(const {h,t} of fallback){if((t.capacity!==undefined)!==fixed)continue;take(h,t,Math.min(budget.get(h),available(t)))}
   const out=[...relations.values()].map(({plan,...r})=>({...r,assigned:r.manual+r.automatic,delta:r.manual+r.automatic-r.target}));
-  return {schoolYear:data.schoolYear,suppressionBelow:data.suppressionBelow,relations:out,externalOut,externalIn,localAssigned,unassigned:[...budget.values()].reduce((a,b)=>a+b,0),unknownSchools:schools.filter(t=>!types.includes(tt.get(t))).length};
+  return {schoolYear:data.schoolYear,suppressionBelow:data.suppressionBelow,relations:out,externalOut,externalIn,localAssigned,catchments:correction,unassigned:[...budget.values()].reduce((a,b)=>a+b,0),unknownSchools:schools.filter(t=>!types.includes(tt.get(t))).length};
  }
  return {VERSION,valid,schoolType,assign,matchRegister,mapSchools,normalizeOrigins};
 });

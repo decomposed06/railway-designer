@@ -1,0 +1,38 @@
+const assert=require('node:assert/strict');
+const c=require('../www/simulation/school-catchments.js'),m=require('../www/simulation/gus-school.js');
+const S='0219063',W='0265011',D='0219011';
+const addr=(city,street,number)=>({'addr:city':city,'addr:street':street,'addr:housenumber':number});
+assert.deepEqual(c.lookup(S,addr('Strzegom','Ceglana','5')),['26063','27105']);
+assert.deepEqual(c.lookup(S,addr('Strzegom','al. Wojska Polskiego','27A')),['26063','27105']);
+assert.deepEqual(c.lookup(S,addr('Strzegom','Kościuszki','35')),['26063']);
+assert.deepEqual(c.lookup(S,{'addr:place':'Kostrza','addr:housenumber':'15'}),['25130']);
+assert.deepEqual(c.lookup(S,{'addr:place':'Modlęcin','addr:housenumber':'57'}),['25203']);
+assert.deepEqual(c.lookup(W,addr('','Wrocławska','120')),['10999']);
+assert.deepEqual(c.lookup(W,addr('','Wrocławska','122')),['10794']);
+assert.deepEqual(c.lookup(W,addr('','Wrocławska','165')),['10999']);
+assert.deepEqual(c.lookup(W,addr('','Wrocławska','167')),['10794']);
+assert.deepEqual(c.lookup(W,addr('','Wrocławska','')),[]);
+assert.deepEqual(c.lookup(D,addr('Świdnica','Zamenhofa','12')),[]); // no speculative abbreviation
+assert.deepEqual(c.lookup(D,addr('Świdnica','Ludwika Zamenhofa','12')),['86341']);
+assert.deepEqual(c.lookup(D,addr('Świdnica','Ludwika Zamenhofa','13')),['262303']);
+assert.deepEqual(c.lookup(D,addr('Świdnica','Zorzy Polarnej','12')),['86341']);
+assert.deepEqual(c.lookup('0219012',addr('Świdnica','Zorzy Polarnej','12')),[]);
+(async()=>{
+ const h={p:[0,S],n:12},h2={p:[1,S],n:12},h3={p:[2,S],n:12};
+ const homes=new Map([['0',h],['1',h2],['2',h3]]);
+ const pop=(p,t,n)=>({p,properties:{residents:n,municipality:S,tags:t}});
+ const features=[pop(h.p,addr('Strzegom','Ceglana','5'),12),pop(h2.p,addr('Strzegom','Ceglana','6'),12),pop(h3.p,{},12)];
+ const areas=c.householdWeights({features,homes,center:f=>f.p,key:p=>String(p[0]),locate:p=>p[1]});
+ assert.equal(areas.stats.matchedResidents,24);assert.equal(areas.stats.unknownResidents,12);assert.equal(areas.stats.overlapResidents,24);
+ assert.equal(areas.weights.get(h).get('26063'),6);assert.equal(areas.weights.get(h).get('27105'),6);
+ const t=(id,kind,cap,p)=>({id,rspoIds:[id],n:cap,capacity:cap,kind,p:[p,S]});
+ const a=t('26063','primary',20,8),b=t('27105','primary',20,9),near=t('x','primary',20,0),secondary=t('y','secondary',20,0);
+ const data={version:1,schoolYear:'2025/2026',suppressionBelow:3,flows:{primary:[[S,W,3]],secondary:[[S,W,3]]}},emit=[];
+ const result=await m.assign({data,budget:new Map([[h,8],[h2,8],[h3,8]]),schools:[a,b,near,secondary],catchments:areas,locate:p=>p[1],typeOf:t=>t.kind,distance:(a,b)=>Math.abs(a[0]-b[0]),emit:(h,t,n)=>emit.push({h,t,n})});
+ assert.equal(result.catchments.assigned,10);assert.equal(result.catchments.bySchool[0].assigned,5);assert.equal(result.catchments.bySchool[1].assigned,5);assert.equal(result.catchments.capacityFallback,0);
+ assert.equal(emit.reduce((n,r)=>n+r.n,0)+result.unassigned,24);
+ const small=t('26063','primary',1,8),full=t('27105','primary',0,9),fallback=t('x','primary',20,0);
+ const r=await m.assign({data,budget:new Map([[h,8]]),schools:[small,full,fallback],catchments:areas,locate:p=>p[1],typeOf:t=>t.kind,distance:(a,b)=>Math.abs(a[0]-b[0]),emit:()=>{}});
+ assert.equal(r.catchments.assigned,1);assert.equal(r.catchments.capacityFallback,4);assert.equal(small.capacity,0);assert.equal(fallback.capacity,16);
+ console.log('Primary-school catchments: overlap, parity, unknown addresses, capacity fallback and balance OK');
+})().catch(err=>{console.error(err);process.exitCode=1});
