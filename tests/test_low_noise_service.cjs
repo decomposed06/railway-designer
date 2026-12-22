@@ -35,7 +35,7 @@ function attempt(valid,capacityFallback,variable=true,frozen=true){
  const overloaded=valid?[]:[{line:'A',peak:138.06,capacity:135}];
  const cfg2={...cfg,directionBoardings:undefined};
  const verified={served:100,boardings:54,cost:300,buses:3},initial={...verified};
- const ctx={routes,valid,capacityFallback,variable,frozen,overloaded,verified,occ:.75,cycleKm:()=>30,fleetTypes:cfg2.fleet,servicePeriodModel:service,lowNoiseService:m,accounting:{directionBoardings:routes.map(()=>[boards,boards])},lineDiagnostics:new WeakMap(),measure:()=>({...initial,cost:200}),record:()=>{},before:[],frequencyPlan:{summary:''}};
+ const ctx={routes,valid,capacityFallback,variable,frozen,overloaded,verified,maxHeadways:[null,null,null],occ:.75,cycleKm:()=>30,fleetTypes:cfg2.fleet,servicePeriodModel:service,lowNoiseService:m,accounting:{directionBoardings:routes.map(()=>[boards,boards])},lineDiagnostics:new WeakMap(),measure:()=>({...initial,cost:200}),record:()=>{},before:[],frequencyPlan:{summary:''}};
  vm.createContext(ctx);vm.runInContext(block+'\nglobalThis.out={noiseConsolidation,milpVerified}',ctx);
  return {routes,overloaded,verified,initial,...ctx.out};
 }
@@ -89,3 +89,16 @@ assert.equal(m.MIN_PROTECTED_HOURLY,5);
 assert.equal(schoolPlan.diagnostic.minimumProtectedHourly,5);
 assert.deepEqual(schoolPlan.diagnostic.protectedHourly,[protected7,otherProtected]);
 console.log('low noise: fractional protected trips retain demand but not separate courses; school anchor retained; additional threshold five');
+
+const returnWaves=Array.from({length:24},(_,h)=>row(h===13?2:h===14?1:0));
+const returnBoards=returnWaves.map(r=>r[0]);
+const wave=m.bundle(returnWaves,returnBoards,22.5,11,returnBoards,returnBoards);
+assert.deepEqual(wave.departures,[13,14]);
+assert.deepEqual(wave.mapping[13],[{to:13,share:1}]);assert.deepEqual(wave.mapping[14],[{to:14,share:1}]);
+const fallbackBlock=source.slice(source.indexOf('  const noiseConsolidation=[];\n  if(variable&&frozen&&baselineAccounting)'),source.indexOf('  missedSnapshot=savedMissed;'));
+assert(fallbackBlock.includes('baselineAccounting.directionSchool'));
+const rr=[{...line,name:'weak'},{...line,name:'trunk'}];
+const fallbackCtx={routes:rr,variable:true,frozen:true,baselineAccounting:{directionBoardings:[[boards,boards],[boards,boards]],directionProtected:rr.map(()=>[Array(24).fill(0),Array(24).fill(0)]),directionSchool:rr.map(()=>[Array(24).fill(0),Array(24).fill(0)])},maxHeadways:[null,20],lowNoiseService:m,fleetTypes:cfg.fleet,occ:.75,cycleKm:()=>30,servicePeriodModel:service,lineDiagnostics:new WeakMap(),console};
+vm.createContext(fallbackCtx);vm.runInContext(fallbackBlock+'\nglobalThis.out=noiseConsolidation;',fallbackCtx);
+assert.equal(fallbackCtx.out.length,1);assert.equal(service.courses(rr[0]),2);assert.equal(rr[1].servicePlan.version,1);assert.equal(rr[0].dailyBoardings,18);
+console.log('rejected MILP: baseline consolidation preserves both school return waves and regular trunk');

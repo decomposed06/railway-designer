@@ -117,5 +117,49 @@ const fixedDemandModel=(()=>{
   result.flexibleBatches=null;
   return {peaks,boardings,directionBoardings,directionProtected,directionSchool,records:totalRecords};
  }
- return {recorder,apply};
+ // Exact baseline accounting, with the original alternative of every
+ // flexible leg. Unlike allocation replay, this never changes any loads.
+ function baselineAccounting(result,input,lineCount){
+  const directionBoardings=Array.from({length:lineCount},()=>[Array(24).fill(0),Array(24).fill(0)]);
+  const directionProtected=Array.from({length:lineCount},()=>[Array(24).fill(0),Array(24).fill(0)]);
+  const directionSchool=Array.from({length:lineCount},()=>[Array(24).fill(0),Array(24).fill(0)]);
+  const groupByKey=new Map(),seen=new Map(),planTotals=Array(input.plans.length).fill(0);
+  function add(h,n,alt){
+   const [p,i,j]=alt,meta=input.plans[p],d=meta.directionIndex??(meta.circular||i<j?0:1);
+   if(!Number.isFinite(n)||n<0||!directionBoardings[meta.line]?.[d])throw Error('Nieprawidłowa relacja bazowa');
+   directionBoardings[meta.line][d][h]+=n;planTotals[p]+=n;
+  }
+  for(const [h,n,alts] of input.groups){
+   if(alts.length===1)add(h,n,alts[0]);
+   else groupByKey.set(h+'|'+alts.map(a=>a.join(',')).join(';'),{h,n,alts});
+  }
+  for(const batch of result.flexibleBatches||[]){
+   const groups=batch.keys.map(k=>groupByKey.get(k));
+   for(let z=0;z<batch.count;z++){
+    const slab=batch.slabs[Math.floor(z/SLAB)],p=(z%SLAB)*STRIDE;
+    const g=groups[slab[p]],alt=g?.alts[slab[p+1]],n=slab[p+2];
+    if(!alt||!Number.isFinite(n)||n<=0)throw Error('Niepełny zapis bazowej relacji');
+    seen.set(g,(seen.get(g)||0)+n);add(g.h,n,alt);
+   }
+  }
+  for(const g of groupByKey.values())if(!close(g.n,seen.get(g)||0))throw mismatch('Niepełny zapis bazowej relacji',g.n,seen.get(g)||0);
+  for(const [i,p] of result.plans.entries()){
+   const meta=input.plans[i],d=p.diag,line=meta.line;
+   if(!close(planTotals[i],p.dailyBoardings))throw mismatch('Niezgodne wejścia bazowe',p.dailyBoardings,planTotals[i],{line,plan:i});
+   if(d.protectedHours?.length!==48||d.schoolHours?.length!==48)throw Error('Brak godzin chronionych w przypisaniu bazowym');
+   let protectedTotal=0,schoolTotal=0;
+   for(let h=0;h<24;h++)for(let dir=0;dir<2;dir++){
+    const protectedN=d.protectedHours[h*2+dir],school=d.schoolHours[h*2+dir],k=meta.directionIndex??dir;
+    if(!Number.isFinite(protectedN)||!Number.isFinite(school)||school<0||protectedN<school-EPS)throw Error('Nieprawidłowe godziny chronione');
+    directionProtected[line][k][h]+=protectedN;directionSchool[line][k][h]+=school;
+    protectedTotal+=protectedN;schoolTotal+=school;
+   }
+   if(!close(protectedTotal,(d.purposes.school||0)+(d.purposes.work||0))||!close(schoolTotal,d.purposes.school||0))throw Error('Niezgodny bilans chronionego popytu bazowego');
+  }
+  for(let l=0;l<lineCount;l++)for(let d=0;d<2;d++)for(let h=0;h<24;h++){
+   if(directionProtected[l][d][h]>directionBoardings[l][d][h]+EPS)throw Error('Popyt chroniony przekracza bazowe wsiadania');
+  }
+  return {directionBoardings,directionProtected,directionSchool};
+ }
+ return {recorder,apply,baselineAccounting};
 })();

@@ -957,7 +957,11 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false,
  const savedMissed={...missedSnapshot},savedFlows=missedFlows,savedSummary=frequencyPlan.summary,beforeIntervals=routes.map(l=>l.interval);
  const inspectOverloads=()=>routes.flatMap(l=>{const w=servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ);return w?.overloaded?[{line:l.name,peak:w.peak,capacity:w.capacity,hour:w.hour,direction:w.direction,extra:w.peak-w.capacity}]:[]});
  const measure=()=>({...frequencyPlan.stats,buses:routes.reduce((n,l)=>n+l.buses,0),cost:routes.reduce((n,l)=>n+(variable?servicePeriodModel.cost(l,cycleKm(l),fleetTypes[l.vehicleType]):costOf(l)),0)});
- let solved=null,candidate=null,candidateOverloaded=[],failureDiagnostic=null,stage='solver',accounting=null;
+ let solved=null,candidate=null,candidateOverloaded=[],failureDiagnostic=null,stage='solver',accounting=null,baselineAccounting=null;
+ // Prepare exact baseline boardings before the solver can mutate its input.
+ // The fallback can safely consolidate the same weak lines even when MILP
+ // rejects the model or reconstructed loads. Never approximate from peak.
+ if(variable&&frozen)try{baselineAccounting=fixedDemandModel.baselineAccounting(baselinePass.result,input,routes.length)}catch(e){console.warn('Nie można skonsolidować potoków bazowych',e)}
  const maxHeadways=routes.map(l=>[10,20,30].includes(l.corridorHeadway)?l.corridorHeadway:null);
  const periods=variable?servicePeriodModel.masks(input,routes):null,automaticFleet=routes.map(servicePeriodModel.automaticFleet),lineDirections=routes.map(l=>l.circular||l.oneWay?1:2);
  if(variable)prior.cost=priorRoutes.reduce((n,l,i)=>n+servicePeriodModel.cost(l,l.cycle,fleetTypes[l.vehicleType],periods[i]),0);
@@ -1091,6 +1095,19 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false,
     }catch(err){console.warn('Awaryjny dobór taboru linii '+l.name,err)}
    }
   }
+  // Restored baseline is independent of the rejected allocation. Consolidate
+  // only from its own validated directional boardings and protected hours.
+  const noiseConsolidation=[];
+  if(variable&&frozen&&baselineAccounting){
+   for(const [i,l] of routes.entries()){
+    if(maxHeadways[i])continue;
+    try{
+     const proposal=lowNoiseService.propose(l,{fleet:fleetTypes,occupancy:occ,cycleKm:cycleKm(l),service:servicePeriodModel,directionBoardings:baselineAccounting.directionBoardings[i],directionProtected:baselineAccounting.directionProtected[i],directionSchool:baselineAccounting.directionSchool[i]});
+     if(!proposal)continue;
+     Object.assign(l,proposal.update);lineDiagnostics.set(l,l.diag);noiseConsolidation.push(proposal.diagnostic);
+    }catch(err){console.warn('Konsolidacja popytu bazowego linii '+l.name,err)}
+   }
+  }
   missedSnapshot=savedMissed;missedFlows=savedFlows;missedRoadCache=null;
   frequencyPlan.stats={...baseline};frequencyPlan.summary=savedSummary;
   const retained=measure(),overloaded=inspectOverloads();
@@ -1099,10 +1116,11 @@ async function balanceNetwork(routes,{review=true,shared=true,forceShared=false,
   const signed=n=>Number.isFinite(n)?(n>=0?'+':'')+n.toFixed(3):'nie ustalono';
   const deltaServed=candidate?candidate.served-baseline.served:null,deltaBoardings=candidate?candidate.boardings-baseline.boardings:null;
   const reason=String(e?.message||e);
-  frequencyPlan.optimizer={method:variable?'fixed-demand-scheduled-v2':frozen?'fixed-demand-milp-v2':'joint-leg-milp-v1',assignmentPasses:frozen||!candidate?1:2,prior,baseline,verified:retained,solver,overloaded,loss:0,valid:false,rejected:true,fallbackService,failure:{stage,reason,diagnostic:failureDiagnostic,accounting:e?.milpDiagnostic?{...e.milpDiagnostic,lineName:routes[e.milpDiagnostic.line]?.name??null}:null,candidate,deltaServed,deltaBoardings,overloaded:candidateOverloaded},lineResults:routes.map(l=>({name:l.name,verifiedPeak:l.diag?.peak?.n??l.peak,verifiedBoarding:l.dailyBoardings,capacity:servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ)?.capacity??0,frequency:servicePeriodModel.label(l),overloaded:overloaded.some(o=>o.line===l.name)}))};
+  frequencyPlan.optimizer={method:variable?'fixed-demand-scheduled-v2':frozen?'fixed-demand-milp-v2':'joint-leg-milp-v1',assignmentPasses:frozen||!candidate?1:2,prior,baseline,verified:retained,solver,overloaded,loss:0,valid:false,rejected:true,fallbackService,noiseConsolidation,noiseConsolidationBasis:'baseline',failure:{stage,reason,diagnostic:failureDiagnostic,accounting:e?.milpDiagnostic?{...e.milpDiagnostic,lineName:routes[e.milpDiagnostic.line]?.name??null}:null,candidate,deltaServed,deltaBoardings,overloaded:candidateOverloaded},lineResults:routes.map(l=>({name:l.name,verifiedPeak:l.diag?.peak?.n??l.peak,verifiedBoarding:l.dailyBoardings,capacity:servicePeriodModel.worst(l,fleetTypes[l.vehicleType].capacity*occ)?.capacity??0,frequency:servicePeriodModel.label(l),overloaded:overloaded.some(o=>o.line===l.name)}))};
   record(fallbackService?'Odrzucono plan MILP – awaryjnie dobrano tabor do popytu każdej linii':'Odrzucono plan MILP – zachowano popyt bazowy i poprzedni tabor',beforeIntervals);
+  if(noiseConsolidation.length)record('Konsolidacja znikomych potoków bazowych – niezależnie od solvera',beforeIntervals);
   frequencyPlan.iterations=history;
-  frequencyPlan.summary+=' · MILP odrzucony: '+reason+' · Różnica podróży: '+signed(deltaServed)+' · Różnica wsiadań: '+signed(deltaBoardings)+' · Zachowano przypisanie bazowe i '+(fallbackService?'awaryjnie dobrano ofertę':'poprzedni plan taborowy')+'; linie powyżej docelowej pojemności: '+overloaded.length;
+  frequencyPlan.summary+=' · MILP odrzucony: '+reason+' · Różnica podróży: '+signed(deltaServed)+' · Różnica wsiadań: '+signed(deltaBoardings)+' · Zachowano przypisanie bazowe i '+(fallbackService?'awaryjnie dobrano ofertę':'poprzedni plan taborowy')+'; linie powyżej docelowej pojemności: '+overloaded.length+(noiseConsolidation.length?' · konsolidacja znikomych potoków bazowych: '+noiseConsolidation.length+' linii (godziny orientacyjne, przesiadki do sprawdzenia)':'');
   const pre=document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=JSON.stringify(frequencyPlan.optimizer,null,2);assignmentProfileBody.append(pre);assignmentProfile.open=true;
   return frozen?baselinePass.missed:Math.round(baseline.unserved+baseline.lostAccess);
  }

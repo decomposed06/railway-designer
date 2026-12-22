@@ -1,4 +1,4 @@
-// Post-MILP, explicitly experimental: derive a minimum number of minibus
+// After verified assignment, explicitly experimental: derive a minimum number of minibus
 // departures from exact daily boardings, without deleting demand or OD legs.
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.lowNoiseService=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
@@ -42,6 +42,8 @@
   const hours=new Set(protectedHours.flatMap((n,h)=>n>=MIN_PROTECTED_HOURLY-EPS?[h]:[]));
   const primary=[];
   const strongest=(values,start,end)=>{let h=start;for(let i=start+1;i<end;i++)if(values[i]>values[h])h=i;return h};
+  // Preserve separate school return waves if each has at least one pupil.
+  for(const h of [7,13,14])if(schoolHours[h]>=MIN_PRIMARY_DEMAND-EPS)hours.add(h);
   for(const [a,b] of [[0,12],[12,24]])if(schoolHours.slice(a,b).reduce((n,v)=>n+v,0)>=MIN_PRIMARY_DEMAND-EPS)primary.push(strongest(schoolHours,a,b));
   // On a line without a school peak, use the dominant work/school hour for
   // the existing basic course; sub-one total demand alone is not binding.
