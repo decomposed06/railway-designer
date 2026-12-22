@@ -74,6 +74,27 @@
   }
   return out.sort((a,b)=>b.score-a.score||a.fi-b.fi);
  }
+ // Actual hourly maximum on each side of the cut, across both directions.
+ // The return route can have entirely different vertex indices.
+ function sectionHourly(line,variants,candidate,{pointKey=keyDefault,distance=distanceDefault}={}){
+  if(!candidate||!Array.isArray(variants)||variants.length!==2)return null;
+  const core=Array(24).fill(0),tail=Array(24).fill(0);
+  for(const [d,v] of variants.entries()){
+   const result=line.directionResults?.[d],g=directionalProfile(v,result,pointKey,distance);
+   if(!g)return null;
+   const cut=d===0?candidate.i:candidate.j,tailAfter=(candidate.side==='end')===(d===0);
+   if(!Number.isInteger(cut)||cut<=0||cut>=g.path.length-1)return null;
+   for(let h=0;h<24;h++){
+    let load=0;
+    for(let i=0;i<g.path.length-1;i++){
+     load+=result.loads[2*h][i];
+     const target=(tailAfter?i>=cut:i<cut)?tail:core;
+     target[h]=Math.max(target[h],load);
+    }
+   }
+  }
+  return {core,tail,whole:core.map((n,h)=>Math.max(n,tail[h]))};
+ }
  function slice(g,a,b){
   const first=g.indices[a],last=g.indices[b];if(last<=first)return null;
   return {path:g.path.slice(first,last+1),positions:g.positions.slice(a,b+1)};
@@ -116,6 +137,58 @@
   if([...core,...tail].some(x=>!x))return null;
   return {core,tail,terminal:{p:A,name:terminal.name||null,source:terminal.source},addedKm:fa.km+af.km+ra.km+ar.km};
  }
+ // A cut is a planning alternative, not a mandatory deletion. Offer the
+ // shortened trunk and the complete feeder to the global route MILP, only
+ // when the pair is cheaper than keeping the entire strong service.
+ async function planningAlternatives(lines,{getDirections=l=>l.directionVariants,terminals=[],route,estimate,occupancy=.75,pointKey=keyDefault,distance=distanceDefault,yieldProgress=async()=>{}}={}){
+  const routes=[],audit=[],seen=new Set(lines.map(l=>l.path.map(pointKey).join(';')));
+  const cycle=vs=>vs.reduce((n,v)=>n+v.km,0);
+  const signature=vs=>vs[0].path.map(pointKey).join(';');
+  for(const [id,l] of lines.entries()){
+   if(l.manualDirections||l.vehicleMode&&l.vehicleMode!=='auto')continue;
+   const vs=getDirections(l),candidates=inspect(l,vs,{pointKey,distance,maxTailPeak:Math.min(DEFAULTS.maxTailPeak,30*occupancy)});
+   if(!candidates.length)continue;
+   const best=candidates[0],entry={source:String(l.name),corePeak:best.corePeak,tailPeak:best.tailPeak,tailKm:best.tailKm,status:'brak potwierdzonego krańca'};
+   audit.push(entry);await yieldProgress(audit.length,routes.length);
+   let selected=false;
+   for(const c of candidates){
+    const choices=terminals.filter(t=>String(t.line??'')!==String(l.name)&&c.cut.every(p=>distance(p,t.p)<=DEFAULTS.terminalRadius)).sort((a,b)=>distance(c.cut[0],a.p)+distance(c.cut[1],a.p)-distance(c.cut[0],b.p)-distance(c.cut[1],b.p));
+    for(const t of choices){
+     const g=await splitAt(l,vs,c,t,{pointKey,distance,route});
+     if(!g||cycle(vs)-cycle(g.core)<2*DEFAULTS.minTailKm-.5)continue;
+     const hourly=sectionHourly(l,vs,c,{pointKey,distance});if(!hourly)continue;
+     const whole=estimate(l.km,hourly.whole,occupancy,{cycleKm:cycle(vs)}),
+      core=estimate(g.core[0].km,hourly.core,occupancy,{cycleKm:cycle(g.core)}),
+      feeder=estimate(g.tail[0].km,hourly.tail,occupancy,{cycleKm:cycle(g.tail),type:'mini'});
+     if(!whole||!core||!feeder||core.cost+feeder.cost>=whole.cost-EPS||core.vehicleKm+feeder.vehicleKm>=whole.vehicleKm-EPS){entry.status='brak szacowanej oszczędności';continue}
+     const add=(dirs,role,service,profile)=>{
+      const sig=signature(dirs);if(seen.has(sig))return false;
+      seen.add(sig);const v=dirs[0],stops=[...new Set(v.indices)].sort((a,b)=>a-b);
+      routes.push({path:v.path,km:v.km,stops,tier:role==='core'?(l.tier||'main'):'peripheral',parts:[id],hourlyProfile:profile,service,
+       directionVariants:dirs.map(({indices,...d})=>d),directionSource:JSON.stringify(v.path),sharedStopPlan:'shared-v2:'+stops.join(','),
+       ...(role==='feeder'?{corridorRole:'feeder'}:{}),
+       tailOptimization:{version:1,source:String(l.name),role,terminal:t.name||null,terminalSource:t.source}});
+      return true;
+     };
+     const added=Number(add(g.core,'core',core,hourly.core))+Number(add(g.tail,'feeder',feeder,hourly.tail));
+     Object.assign(entry,{status:added?'warianty w puli MILP':'geometria już w puli',added,terminal:t.name,terminalSource:t.source,corePeak:c.corePeak,tailPeak:c.tailPeak,tailKm:c.tailKm,oldCost:whole.cost,newCost:core.cost+feeder.cost,oldKm:whole.vehicleKm,newKm:core.vehicleKm+feeder.vehicleKm});
+     selected=true;break;
+    }
+    if(selected)break;
+   }
+  }
+  return {routes,audit};
+ }
+ // Coverage repairs must not blindly undo the split by extending a
+ // frequent trunk to a weak locality. Try a standalone minibus first if
+ // its estimated cost is below the cost of extending every trunk course.
+ function preferFeeder(existing,extra,linkKm,costIncrease,estimate,occupancy=.75){
+  if(![existing,extra].every(v=>Array.isArray(v)&&v.length===24&&v.every(n=>Number.isFinite(n)&&n>=0))||!(linkKm>=DEFAULTS.minTailKm)||!Number.isFinite(costIncrease))return false;
+  const core=Math.max(...existing),peak=Math.max(...extra);
+  if(core<DEFAULTS.minCorePeak||peak>Math.min(DEFAULTS.maxTailPeak,DEFAULTS.maxTailPeakShare*core)||extra.reduce((n,x)=>n+x,0)>DEFAULTS.maxTailDaily)return false;
+  const feeder=estimate(linkKm,extra,occupancy,{type:'mini'});
+  return !!feeder&&feeder.cost+EPS<costIncrease;
+ }
  function coveredSequence(outer,inner){return inner.every(seq=>outer.some(row=>{let i=0;for(const k of row)if(k===seq[i])i++;return i===seq.length}))}
  function missingProtected(before,after,key=keyDefault){
   const protectedKinds=new Set(['school','work','hospital','clinic','rail','kindergarten']),totals=rows=>{const out=new Map();for(const f of rows||[]){if(!protectedKinds.has(f.kind)||!validPoint(f.a)||!validPoint(f.b)||!Number.isFinite(f.n)||f.n<=0)continue;const k=[f.kind,f.hour,key(f.a),key(f.b)].join('|');out.set(k,(out.get(k)||0)+f.n)}return out};
@@ -130,5 +203,5 @@
   if(![trial?.cost,base?.cost,trial?.km,base?.km,trial?.buses,base?.buses].every(Number.isFinite)||trial.cost>=base.cost-EPS||trial.buses>base.buses||trial.km>=base.km-EPS)reasons.push('brak oszczędności taboru/kosztu lub wozokilometrów');
   return {ok:!reasons.length,reasons};
  }
- return {DEFAULTS,directionalProfile,inspect,splitAt,coveredSequence,missingProtected,checkTrial};
+ return {DEFAULTS,directionalProfile,inspect,sectionHourly,splitAt,planningAlternatives,preferFeeder,coveredSequence,missingProtected,checkTrial};
 });
