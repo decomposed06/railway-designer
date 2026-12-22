@@ -83,6 +83,7 @@
    const b=new Set(baselineIds),active=pairs.map(([i,j])=>b.has(i)&&b.has(j));
    const baseline=coverage.reduce((n,[w,d,t])=>n+(d.some(i=>b.has(i))||t.some(i=>active[i])?w:0),0);
    input.minServed=baseline*(1-loss);
+   input.seedLines=[...b];
   }
   return {input,total,modeledDemand,omittedDemand,uncoveredDemand,transferSearch};
  }
@@ -105,7 +106,7 @@
     throw Error('Niezgodny bilans MILP sieci: '+k);
   }
   return {selected:ids.slice(),direct,transfer,cost,score,optimal:result.optimal===true,
-   gap:Number.isFinite(result.gap)?result.gap:null,total:model.total,modeledDemand:model.modeledDemand,
+   gap:Number.isFinite(result.gap)?result.gap:null,selectionSource:result.selectionSource||'milp',solverDiagnostics:result.solverDiagnostics||[],fallbackDiagnostics:result.fallbackDiagnostics||null,corridorExcess:Number.isFinite(result.corridorExcess)?result.corridorExcess:null,total:model.total,modeledDemand:model.modeledDemand,
    omittedDemand:model.omittedDemand,uncoveredDemand:model.uncoveredDemand,transferSearch:model.transferSearch,
    candidates:n,groups:model.input.coverage.length,pairs:model.input.pairs.length,stopCost,corridorLimitRelaxed:!!result.corridorLimitRelaxed,corridors:corridorResults};
  }
