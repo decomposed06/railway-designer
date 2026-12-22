@@ -46,7 +46,9 @@ const assert=require('node:assert/strict'),m=require('../www/simulation/gus-scho
  assert.equal(existing.schools.find(s=>s.id==='osm/k').capacity,85);
  assert(!existing.schools.some(s=>s.id==='sio/25130'));
  const ambiguous=m.matchRegister({...opts,schools:[{p,id:'osm/other',name:'Inne liceum',n:1}]});
- assert(!ambiguous.schools.some(s=>s.id==='sio/25130'));
+ assert.equal(ambiguous.schools.find(s=>s.id==='sio/25130').capacity,85);
+ assert(!ambiguous.schools.some(s=>s.id==='osm/other'));
+ assert.equal(ambiguous.report.recovered.length,1);
  console.log('SIO geocoded schools: Kostrza, Jaroszów, existing targets, territorial filtering OK');
 }
 {
@@ -63,4 +65,33 @@ const assert=require('node:assert/strict'),m=require('../www/simulation/gus-scho
  assert.equal(m.mapSchools({registry,report,diagnostics,inScope:r=>r.locality==='Mokrzeszów'}).length,2);
  assert.equal(m.mapSchools({report,diagnostics}).length,1);
  console.log('SIO map: visible before assignment, campus grouping, matched and unresolved school status OK');
+}
+{
+ const A='0219072',p=[50.848634,16.370931],q=[50.849255,16.368871],o={lat:50.85,lon:16.37,radius:1,count:20},legacy={...o,count:10};
+ const registry=[
+  {id:'52969',municipality:A,locality:'Mokrzeszów',street:'',house:'23A',name:'Szkoła podstawowa w Mokrzeszowie',kind:'primary',students:116},
+  {id:'104455',municipality:A,locality:'Mokrzeszów',street:'',house:'111',name:'Technikum',kind:'secondary',students:162},
+  {id:'104456',municipality:A,locality:'Mokrzeszów',street:'',house:'111',name:'Szkoła branżowa',kind:'secondary',students:26}
+ ];
+ const distance=(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70);
+ const schools=[{id:'osm/ambiguous',p,name:'Ogólny obiekt oświatowy',n:1,kind:'unknown'},{id:'osm/t',p:q,name:'Technikum',n:1,kind:'secondary',capacity:200,studentOrigins:[legacy]}];
+ const opts={schools,registry,municipalities:[A],locate:()=>A,typeOf:t=>t.kind||t.schoolType||'unknown',distance};
+ const before=m.matchRegister(opts);
+ assert.equal(before.report.matchedStudents,304);assert.equal(before.report.unmatched.length,0);
+ assert.equal(before.schools.find(s=>s.id==='osm/t').studentOrigins[0].count,10);
+ assert(!before.schools.some(s=>s.id==='osm/ambiguous'));
+ const corrected=m.matchRegister({...opts,originOverrides:{52969:[o],104455:[{...o,count:999}]}});
+ assert.equal(corrected.report.matchedStudents,304);
+ assert.equal(corrected.schools.find(s=>s.rspoIds?.includes('52969')).studentOrigins[0].count,20);
+ assert.equal(corrected.schools.find(s=>s.rspoIds?.includes('104455')).studentOrigins[0].count,162);
+ assert.equal(corrected.schools.reduce((n,s)=>n+(s.registryStudents||0),0),304);
+ assert.deepEqual(m.normalizeOrigins({52969:[],1:[{...o,count:-1}]}),{52969:[]});
+ const cleared=m.matchRegister({...opts,originOverrides:{104455:[]}});
+ assert.deepEqual(cleared.schools.find(s=>s.rspoIds?.includes('104455')).studentOrigins,[]);
+ console.log('SIO authority: ambiguous OSM recovery, no estimated duplicates, stable RSPO origins, legacy priority and bounded corrections OK');
+}
+{
+ const A='0219063',p=[50.982184,16.266446],o={lat:50.98,lon:16.26,radius:1,count:20},registry=[{id:'25130',municipality:A,locality:'Kostrza',street:'Stefana Żeromskiego',house:'22',name:'Szkoła podstawowa Kostrza',kind:'primary',students:85}];
+ const res=m.matchRegister({schools:[{id:'manual/k',p,name:'Ręcznie dodana szkoła',capacity:95,studentOrigins:[o],kind:'unknown'}],registry,municipalities:[A],locate:()=>A,typeOf:t=>t.kind||'primary',distance:(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70)});
+ assert.equal(res.schools.length,1);assert.equal(res.schools[0].id,'manual/k');assert.equal(res.schools[0].capacity,85);assert.equal(res.schools[0].studentOrigins[0].count,20);
 }

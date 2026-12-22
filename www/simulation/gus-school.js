@@ -1,7 +1,7 @@
 /* GUS/SIO intermunicipal school OD quotas. Manual assignments have precedence. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.gusSchoolModel=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const types=['primary','secondary'],code=x=>/^\d{6}[123]$/.test(String(x))?String(x):null,key=(t,a,b)=>[t,a,b].join('|');
+ const VERSION=2,types=['primary','secondary'],code=x=>/^\d{6}[123]$/.test(String(x))?String(x):null,key=(t,a,b)=>[t,a,b].join('|');
  function valid(d){return d?.version===1&&(!d.schools||Array.isArray(d.schools)&&d.schools.every(r=>typeof r.id==='string'&&code(r.municipality)&&types.includes(r.kind)&&typeof r.name==='string'&&Number.isSafeInteger(r.students)&&r.students>=0))&&/^\d{4}\/\d{4}$/.test(d.schoolYear)&&types.every(t=>Array.isArray(d.flows?.[t])&&d.flows[t].length&&d.flows[t].every(v=>Array.isArray(v)&&v.length===3&&code(v[0])&&code(v[1])&&v[0]!==v[1]&&Number.isSafeInteger(v[2])&&v[2]>=3))}
  function schoolType(t,override,infer){
   if(t.rspoIds?.length)return t.schoolType;
@@ -64,8 +64,26 @@
   }
   return [...sites.values()];
  }
- function matchRegister({schools,registry,locate,typeOf,distance,municipalities=[]}){
-  const groups=new Map(),claimed=new Map(),unmatched=[],duplicate=new Set(),matched=[],added=[];
+ function normalizeOrigins(input){
+  const out={};
+  for(const [id,list] of Object.entries(input||{})){
+   if(!/^\d+$/.test(id)||!Array.isArray(list)||list.length>200)continue;
+   if(list.every(o=>o&&Number.isFinite(o.lat)&&Math.abs(o.lat)<=90&&Number.isFinite(o.lon)&&Math.abs(o.lon)<=180&&Number.isFinite(o.radius)&&o.radius>0&&o.radius<=100&&Number.isInteger(o.count)&&o.count>=0&&o.count<=100000))out[id]=list.map(({lat,lon,radius,count})=>({lat,lon,radius,count}));
+  }
+  return out;
+ }
+ function originsFor(records,legacy,overrides){
+  if(!records.some(r=>Object.hasOwn(overrides,r.id)))return legacy||[];
+  // A per-RSPO correction replaces the old aggregate catchment of this
+  // generator, including an explicit empty correction. Never add both.
+  return records.flatMap(r=>{
+   let remaining=r.students;
+   return (overrides[r.id]||[]).map(o=>{const count=Math.min(remaining,o.count);remaining-=count;return {...o,count}}).filter(o=>o.count>0);
+  });
+ }
+ function matchRegister({schools,registry,locate,typeOf,distance,municipalities=[],originOverrides={}}){
+  const groups=new Map(),claimed=new Map(),unmatched=[],duplicate=new Set(),matched=[],added=[],recovered=[],manualConflicts=[];
+  const overrides=normalizeOrigins(originOverrides);
   schools=[...schools];
   const territories=new Set([...schools.map(t=>code(locate(t.p))),...municipalities.map(code)].filter(Boolean));
   for(const t of schools){const k=code(locate(t.p));if(!groups.has(k))groups.set(k,[]);groups.get(k).push(t)}
@@ -89,6 +107,13 @@
     else if(parent&&a.length>=18&&(parent.includes(a)||a.includes(parent)))score=70;
     if(!score&&d<=.12&&(kind===r.kind||kind==='unknown')&&(!a||['school','szkola','szkola podstawowa','szkola srednia'].includes(a)))score=65;
     if(score)candidate.push({t,score});
+   }
+   // Recover an existing hand-edited school only when it is the sole
+   // compatible manual object and there is no second known campus nearby.
+   if(!candidate.length&&p){
+    const manualNearby=nearby.filter(t=>(t.capacity!==undefined||(t.studentOrigins||[]).length||String(t.id).startsWith('manual/'))&&(!t.rspo||String(t.rspo)===r.id)&&(typeOf(t)===r.kind||typeOf(t)==='unknown'));
+    const differentSite=registry.some(other=>other.id!==r.id&&other.municipality===r.municipality&&other.kind===r.kind&&(()=>{const q=validPosition(other.position)?other.position:verifiedPosition(other);return validPosition(q)&&distance(q,p)>.015&&distance(q,p)<=.24})());
+    if(manualNearby.length===1&&!differentSite)candidate.push({t:manualNearby[0],score:60});
    }
    candidate.sort((a,b)=>b.score-a.score||String(a.t.id).localeCompare(String(b.t.id)));
    if(!candidate.length){
@@ -114,17 +139,47 @@
    }
    if(!records?.length){if(!duplicate.has(t))result.push(t);continue}
    const byType=new Map();for(const r of records){if(!byType.has(r.kind))byType.set(r.kind,[]);byType.get(r.kind).push(r)}
-   if(byType.size>1&&(t.studentOrigins||[]).length){for(const r of records)unmatched.push({...r,reason:'zespół mieszany z ręcznym rejonem'});result.push(t);continue}
+   if(byType.size>1&&(t.studentOrigins||[]).length&&!records.some(r=>Object.hasOwn(overrides,r.id))){
+    // Keep the manual editor's aggregate catchment on the original school;
+    // split the SIO capacity between types, without dropping any record.
+    manualConflicts.push({id:t.id,name:t.name,reason:'Zespół mieszany – dotychczasowe rejony przypisano do pierwszego typu; edytuj rejony według RSPO'});
+   }
    const entries=[...byType].sort((a,b)=>(b[0]===typeOf(t))-(a[0]===typeOf(t)));
    entries.forEach(([kind,rs],i)=>{
     const total=rs.reduce((s,r)=>s+r.students,0);
-    const newTarget={...t,id:i?t.id+'#SIO-'+kind:t.id,name:i?t.name+' – '+(kind==='primary'?'podstawowa':'ponadpodstawowa'):t.name,schoolType:kind,rspoIds:rs.map(r=>r.id),registryStudents:total,n:total,weight:total,capacity:total,...(i?{studentOrigins:[]}: {})};
+    const newTarget={...t,id:i?t.id+'#SIO-'+kind:t.id,name:i?t.name+' – '+(kind==='primary'?'podstawowa':'ponadpodstawowa'):t.name,schoolType:kind,rspoIds:rs.map(r=>r.id),registryStudents:total,n:total,weight:total,capacity:total,studentOrigins:originsFor(rs,i||records.some(r=>Object.hasOwn(overrides,r.id))?[]:t.studentOrigins,overrides)};
     if(!i&&(!norm(t.name)||['school','szkola','szkola podstawowa','szkola srednia'].includes(norm(t.name)))&&rs.length===1)newTarget.name=rs[0].name;
     if(t.registryAdded)added.push({id:newTarget.id,name:newTarget.name,kind,students:total,rspoIds:newTarget.rspoIds,position:newTarget.p});
     result.push(newTarget);matched.push({id:newTarget.id,name:newTarget.name,kind,students:total,rspoIds:newTarget.rspoIds,previousCapacity:t.capacity??null});
    });
   }
-  return {schools:result,report:{matched,unmatched,added,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id)}};
+  const accepted=new Set(matched.flatMap(t=>t.rspoIds)),reasonById=new Map(unmatched.map(r=>[r.id,r.reason]));
+  const verified=[];
+  for(const r of registry){
+   if(!territories.has(r.municipality))continue;
+   const point=validPosition(r.position)?r.position:verifiedPosition(r);
+   if(!validPosition(point)||code(locate(point))!==r.municipality)continue;
+   verified.push({r,p:point});
+   if(accepted.has(r.id))continue;
+   const t={id:'sio/'+r.id,p:point,name:r.name,schoolType:r.kind,street:r.street,house:r.house,rspo:r.id,rspoIds:[r.id],registryAdded:true,registryStudents:r.students,n:r.students,weight:r.students,capacity:r.students,studentOrigins:originsFor([r],[],overrides)};
+   result.push(t);accepted.add(r.id);
+   const item={id:t.id,name:t.name,kind:r.kind,students:r.students,rspoIds:t.rspoIds,position:point};
+   added.push(item);matched.push({...item,previousCapacity:null});
+   recovered.push({id:r.id,name:r.name,reason:reasonById.get(r.id)||'brak powiązania z OSM'});
+  }
+  // SIO replaces nearby uncalibrated estimates of the same kind (or unknown
+  // kind). Explicit manual generators/regions and known different types
+  // survive; possible conflicts are reported rather than silently deleted.
+  const final=result.filter(t=>{
+   if(t.rspoIds?.length)return true;
+   const kind=typeOf(t),near=verified.filter(({r,p})=>(kind===r.kind||kind==='unknown')&&distance(t.p,p)<=.12);
+   if(!near.length)return true;
+   if(t.capacity!==undefined||(t.studentOrigins||[]).length||String(t.id).startsWith('manual/')||t.rspo){
+    manualConflicts.push({id:t.id,name:t.name,rspoIds:near.map(({r})=>r.id),reason:'Zachowano ręczny lub jawnie oznaczony generator obok SIO – sprawdź, czy nie jest duplikatem'});return true;
+   }
+   duplicate.add(t);return false;
+  });
+  return {schools:final,report:{matched,unmatched:unmatched.filter(r=>!accepted.has(r.id)),added,recovered,manualConflicts,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id)}};
  }
  async function assign({data,budget,schools,manual=[],locate,typeOf,distance,emit,stage=async()=>{},populationUnits={}}){
   if(!valid(data))throw Error('Nieprawidłowa macierz uczniów GUS');
@@ -183,5 +238,5 @@
   const out=[...relations.values()].map(({plan,...r})=>({...r,assigned:r.manual+r.automatic,delta:r.manual+r.automatic-r.target}));
   return {schoolYear:data.schoolYear,suppressionBelow:data.suppressionBelow,relations:out,externalOut,externalIn,localAssigned,unassigned:[...budget.values()].reduce((a,b)=>a+b,0),unknownSchools:schools.filter(t=>!types.includes(tt.get(t))).length};
  }
- return {valid,schoolType,assign,matchRegister,mapSchools};
+ return {VERSION,valid,schoolType,assign,matchRegister,mapSchools,normalizeOrigins};
 });
