@@ -192,7 +192,7 @@
  // Access repairs run after the MILP. Recheck the actual chosen geometry:
  // trim excess through lines at common stops rather than just relabelling
  // them. Every stop must remain served, and a feeder must be reversible.
- function consolidate(routes,corridors,{pointKey=key,dist=distance,canReverse=()=>true,profile=l=>l.hourlyProfile||l.hourly||[],maxThrough=2}={}){
+ function consolidate(routes,corridors,{pointKey=key,dist=distance,canReverse=()=>true,profile=l=>l.hourlyProfile||l.hourly||[],maxThrough=2,preserves=()=>true}={}){
   let active=routes.slice(),changed=0,feeders=0;
   corridors=[...new Map(corridors.map(c=>[[...c.keys].sort().join(';'),c])).values()];
   const cache=new WeakMap(),segments=l=>{if(!cache.has(l))cache.set(l,tripEdges(l.path,pointKey,dist));return cache.get(l)};
@@ -223,11 +223,50 @@
     const coverage=served([...remaining,...necessary]);
     if(stops(l).some(i=>!coverage.has(pointKey(l.path[i]))))continue;
     const replacement=necessary.map(p=>({...p,name:l.name,color:l.color,interval:30,vehicleType:'mini',corridorRole:'feeder'}));
-    active=[...remaining,...replacement];changed++;feeders+=replacement.length;
+    const trial=[...remaining,...replacement];
+    if(!preserves(active,trial,l))continue;
+    active=trial;changed++;feeders+=replacement.length;
    }
   }
   const excess=corridors.map(c=>({from:c.from,to:c.to,km:c.km,lines:matches(c).map(v=>v.l.name)})).filter(c=>c.lines.length>maxThrough);
   return {routes:active,report:{changed,feeders,excess}};
  }
- return {seedPrimary,measured,discover,alternatives,price,edge,sectionProfile,consolidate};
+ // A missed solver must not bypass corridor consolidation. Discover again
+ // after each pass: removal of a busy overlap can reveal another corridor.
+ function consolidateNetwork(routes,corridors=[],options={}){
+  let active=routes.slice(),changed=0,feeders=0,passes=0,excess=[];
+  const known=new Map(corridors.map(c=>[[...c.keys].sort().join(';'),c]));
+  for(let pass=0;pass<4;pass++){
+   for(const c of discover(active,[],options))known.set([...c.keys].sort().join(';'),c);
+   const r=consolidate(active,[...known.values()],options);
+   active=r.routes;changed+=r.report.changed;feeders+=r.report.feeders;excess=r.report.excess;passes++;
+   if(!r.report.changed)break;
+  }
+  return {routes:active,report:{changed,feeders,passes,excess}};
+ }
+ // Rural primary school requirements: aggregate raw morning pupils by
+ // named village and assigned school, not by city-wide demand or modal share.
+ // Representative origin = most populated school-origin cell in the village.
+ function schoolRelations(flows,diagnostics,settlements,{pointKey=key,dist=distance,walkKm=1.2}={}){
+  const groups=new Map(),origins=new Map();
+  for(const f of flows){
+   const school=diagnostics[f.poiId];
+   if(f.kind!=='school'||Number(f.hour)!==7||school?.schoolType!=='primary'||!school.position||!(f.n>0)||dist(f.b,school.position)>.25||dist(f.a,f.b)<=walkKm)continue;
+   const a=pointKey(f.a);
+   if(!origins.has(a)){
+    let nearest=null,d=2;
+    for(const v of settlements){const z=dist(f.a,v.p);if(z<d){nearest=v;d=z}}
+    origins.set(a,nearest);
+   }
+   const v=origins.get(a);if(!v||!['village','hamlet'].includes(v.kind))continue;
+   const k=pointKey(v.p)+'|'+f.poiId,g=groups.get(k)||{village:v.name,school:school.name||f.poiId,b:school.position,n:0,homes:new Map()};
+   const h=g.homes.get(a)||{p:f.a,n:0};h.n+=f.n;g.homes.set(a,h);g.n+=f.n;groups.set(k,g);
+  }
+  return [...groups.values()].filter(g=>g.n>=1).map(({homes,...g})=>({...g,a:[...homes.values()].sort((a,b)=>b.n-a.n)[0].p})).sort((a,b)=>b.n-a.n);
+ }
+ function directSchoolGroups(routes,relations,cells,pointKey=key){
+  const access=routes.map(l=>l.oneWay||l.circular?null:cells(l));
+  return relations.map(r=>{const a=pointKey(r.a),b=pointKey(r.b);return access.flatMap((s,i)=>s?.has(a)&&s.has(b)?[i]:[])});
+ }
+ return {seedPrimary,measured,discover,alternatives,price,edge,sectionProfile,consolidate,consolidateNetwork,schoolRelations,directSchoolGroups};
 });

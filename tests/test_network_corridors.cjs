@@ -117,3 +117,33 @@ test('stop cost is charged once even if two lines use a common stop',()=>{
  const cost=m.input.costs.reduce((n,v)=>n+v,0)+stop;
  assert.equal(selection.verify(m,{ok:true,selected:[0,1],direct:200,transfer:0,cost,score:200-cost}).stopCost,stop);
 });
+
+test('fallback discovers and consolidates corridors without MILP, keeping unique feeder stops',()=>{
+ const trunk=[[0,0],[0,1],[0,2],[0,3],[0,4]];
+ const lines=['a','b','c','d'].map(name=>({...route(name==='d'?[...trunk,[0,5]]:trunk),name}));
+ const snapshot=JSON.stringify(lines);
+ const r=c.consolidateNetwork(lines,[],{pointKey:k,dist});
+ assert.equal(r.report.excess.length,0);
+ assert.equal(r.routes.filter(l=>l.km>=4).length,2);
+ assert.equal(JSON.stringify(lines),snapshot);
+ assert.deepEqual(new Set(r.routes.flatMap(l=>l.stops.map(i=>k(l.path[i])))),new Set(lines.flatMap(l=>l.stops.map(i=>k(l.path[i])))));
+ const guarded=c.consolidateNetwork(lines,[],{pointKey:k,dist,preserves:()=>false});
+ assert.equal(guarded.report.changed,0);assert.ok(guarded.report.excess.length);
+});
+test('school planning aggregates primary pupils by village and excludes town, return and secondary trips',()=>{
+ const village={name:'Village',p:[0,0],kind:'village'},town={name:'Town',p:[0,8],kind:'town'};
+ const diagnostics={s:{name:'School',position:[0,4],schoolType:'primary'},h:{position:[0,4],schoolType:'secondary'}};
+ const f=(a,b,n,poiId='s',hour=7)=>({a,b,n,kind:'school',poiId,hour});
+ const rel=c.schoolRelations([f([0,0],[0,4],3),f([0,.1],[0,4],2),f([0,4],[0,0],3,'s',13),f([0,8],[0,4],10),f([0,0],[0,4],10,'h')],diagnostics,[village,town],{pointKey:k,dist});
+ assert.equal(rel.length,1);assert.equal(rel[0].n,5);assert.deepEqual(rel[0].a,[0,0]);
+ const lines=[route([[0,0],[0,4]]),{...route([[0,0],[0,4]]),oneWay:true}];
+ assert.deepEqual(c.directSchoolGroups(lines,rel,l=>new Set(l.path.map(k)),k),[[0]]);
+});
+test('working-route fallback still proceeds to corridor consolidation, assignment and reporting',()=>{
+ const src=require('node:fs').readFileSync(require.resolve('../www/simulation/demand.js'),'utf8');
+ assert.match(src,/compactFallback:true/);
+ assert.ok(src.indexOf('compactFallback:true')<src.indexOf('networkCorridorModel.consolidateNetwork'));
+ assert.ok(src.indexOf('networkCorridorModel.consolidateNetwork')<src.indexOf("Automatyczny zapis roboczy tras przed obliczaniem częstotliwości"));
+ assert.match(src,/schoolReturn\(h,t,n,assignment\).*n\*\.6,'school',13.*n\*\.4,'school',14/);
+ assert.match(src,/generatorSelection\.schoolTransport\.missingHours/);
+});
