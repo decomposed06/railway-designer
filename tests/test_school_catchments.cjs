@@ -36,3 +36,20 @@ assert.deepEqual(c.lookup('0219012',addr('Świdnica','Zorzy Polarnej','12')),[])
  assert.equal(r.catchments.assigned,1);assert.equal(r.catchments.capacityFallback,4);assert.equal(small.capacity,0);assert.equal(fallback.capacity,16);
  console.log('Primary-school catchments: overlap, parity, unknown addresses, capacity fallback and balance OK');
 })().catch(err=>{console.error(err);process.exitCode=1});
+;(async()=>{
+ const p=[50.9821841334548,16.2664464339992],q=[50.983,16.267],r=[50.985,16.268],registry=[{id:'25130',municipality:S,locality:'Kostrza',street:'ul. Stefana Żeromskiego',house:'22',name:'Publiczna Szkoła Podstawowa im. Jana Pawła II z oddziałami przedszkolnymi w Kostrzy',kind:'primary',students:85}];
+ const distance=(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70);
+ const result=m.matchRegister({schools:[],registry,municipalities:[S],locate:()=>undefined,typeOf:()=> 'unknown',distance});
+ assert.equal(result.schools.length,1);const t=result.schools[0];assert.equal(t.id,'sio/25130');assert.equal(t.capacity,85);assert.equal(result.report.territoryFallback.length,1);
+ const h1={p:q,n:300,municipality:S},h2={p:r,n:300,municipality:S};
+ const homes=new Map([['1',h1],['2',h2]]);
+ const features=[{p:q,properties:{municipality:S,residents:300,tags:{'addr:place':'Kostrza'}}},{p:r,properties:{municipality:S,residents:300,tags:{}}}];
+ const areas=c.householdWeights({features,homes,center:f=>f.p,key:p=>p===q?'1':'2',locate:()=>undefined,settlements:[{p,name:'Kostrza',kind:'village'}],distance});
+ assert.equal(areas.stats.matchedResidents,600);assert.equal(areas.stats.inferredResidents,300);
+ const data={version:1,schoolYear:'2025/2026',suppressionBelow:3,flows:{primary:[[S,W,3]],secondary:[[S,W,3]]}},records=[];
+ const out=await m.assign({data,budget:new Map([[h1,45],[h2,45]]),schools:[t],catchments:areas,locate:()=>undefined,typeOf:t=>t.schoolType,distance,emit:(h,t,n)=>records.push({h,t,n})});
+ assert.equal(out.catchments.assigned,85);assert.equal(out.catchments.enrolmentTopUp,25);assert.equal(out.unassigned,5);
+ assert.equal(records.reduce((n,x)=>n+x.n,0),85);assert.equal(t.capacity,0);
+ assert(Math.abs(records.filter(x=>x.h===h1).reduce((n,x)=>n+x.n,0)-records.filter(x=>x.h===h2).reduce((n,x)=>n+x.n,0))<=1);
+ console.log('Kostrza: no OSM object or municipal polygon, rural population, 85 SIO pupils, balance OK');
+})().catch(err=>{console.error(err);process.exitCode=1});

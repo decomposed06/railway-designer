@@ -3,7 +3,7 @@
  * estimates of actual attendance. Overlaps are shared equally. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.schoolCatchments=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const VERSION=1;
+ const VERSION=2;
  const documents={
   '0219063':{name:'Strzegom',source:'Uchwała 34/19 z 24.04.2019',url:'https://cdn02.sulimo.pl/media/userfiles/strzegom.pl.2/Aktualnosci/2019/08/b2a6a40831ded12bc27953a6af2ade3b.pdf'},
   '0265011':{name:'Wałbrzych',source:'Uchwała VII/73/19 z 28.03.2019',url:'https://bip.um.walbrzych.pl/attachments/download/27291'},
@@ -146,10 +146,25 @@
   const candidates=[...(group.get(s)||[]),...(group.get('*')||[])];
   return [...new Set(candidates.filter(r=>((r.min==null&&r.max==null&&r.parity==null)||(number!==null&&(r.min==null||number>=r.min)&&(r.max==null||number<=r.max)&&(r.parity==null||number%2===r.parity)))).map(r=>r.id))].sort();
  }
- function householdWeights({features,homes,center,key,locate}){
-  const weights=new Map(),stats={residents:0,matchedResidents:0,overlapResidents:0,unknownResidents:0,documents:Object.values(documents)};
-  for(const f of features){const n=Number(f.properties?.residents)||0,p=center(f);if(n<=0||!p)continue;const h=homes.get(key(p));if(!h)continue;const municipality=String(f.properties?.municipality||locate(p)||'');if(!documents[municipality])continue;
-   stats.residents+=n;const ids=lookup(municipality,f.properties?.tags||{});if(!ids.length){stats.unknownResidents+=n;continue;}
+ function householdWeights({features,homes,center,key,locate,settlements=[],distance=()=>Infinity}){
+  // In villages the resolution assigns an entire locality. If a residential
+  // building has no locality tag, infer it from the nearest mapped settlement
+  // in the same municipality, never infer a numbered street/house range.
+  const placesByMunicipality=new Map(),unlocatedPlaces=[];
+  for(const s of settlements){if(!s.p||!s.name)continue;const m=String(locate(s.p)||'').replace(/[45]$/,'3');if(!m){unlocatedPlaces.push(s);continue}if(!documents[m]||cityNames[m])continue;if(!placesByMunicipality.has(m))placesByMunicipality.set(m,[]);placesByMunicipality.get(m).push(s)}
+  function inferred(m,p,tags){
+   const explicit=norm(tags['addr:place']||tags['addr:city']);
+   if(explicit&&explicit!=='strzegom')return [];
+   if(explicit==='strzegom'&&tags['addr:street'])return [];
+   let best=null,dd=2.5;
+   for(const s of [...(placesByMunicipality.get(m)||[]),...unlocatedPlaces]){const d=distance(p,s.p);if(d<dd){dd=d;best=s}}
+   if(!best||!['village','hamlet'].includes(best.kind))return [];
+   const group=indexed.get(m+'|'+norm(best.name));
+   return [...new Set((group?.get('*')||[]).filter(r=>r.min==null&&r.max==null&&r.parity==null).map(r=>r.id))].sort();
+  }
+  const weights=new Map(),stats={residents:0,matchedResidents:0,overlapResidents:0,inferredResidents:0,unknownResidents:0,documents:Object.values(documents)};
+  for(const f of features){const n=Number(f.properties?.residents)||0,p=center(f);if(n<=0||!p)continue;const h=homes.get(key(p));if(!h)continue;const municipality=String(f.properties?.municipality||locate(p)||'').replace(/[45]$/,'3');if(!documents[municipality])continue;
+   stats.residents+=n;const tags=f.properties?.tags||{};let ids=lookup(municipality,tags);if(!ids.length){ids=inferred(municipality,p,tags);if(ids.length)stats.inferredResidents+=n}if(!ids.length){stats.unknownResidents+=n;continue;}
    stats.matchedResidents+=n;if(ids.length>1)stats.overlapResidents+=n;
    if(!weights.has(h))weights.set(h,new Map());const w=weights.get(h);for(const id of ids)w.set(id,(w.get(id)||0)+n/ids.length);
   }

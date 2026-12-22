@@ -1,7 +1,7 @@
 /* GUS/SIO intermunicipal school OD quotas. Manual assignments have precedence. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.gusSchoolModel=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const VERSION=3,types=['primary','secondary'],code=x=>/^\d{6}[123]$/.test(String(x))?String(x):null,key=(t,a,b)=>[t,a,b].join('|');
+ const VERSION=4,types=['primary','secondary'],code=x=>/^\d{6}[12345]$/.test(String(x))?String(x).replace(/[45]$/,'3'):null,key=(t,a,b)=>[t,a,b].join('|');
  function valid(d){return d?.version===1&&(!d.schools||Array.isArray(d.schools)&&d.schools.every(r=>typeof r.id==='string'&&code(r.municipality)&&types.includes(r.kind)&&typeof r.name==='string'&&Number.isSafeInteger(r.students)&&r.students>=0))&&/^\d{4}\/\d{4}$/.test(d.schoolYear)&&types.every(t=>Array.isArray(d.flows?.[t])&&d.flows[t].length&&d.flows[t].every(v=>Array.isArray(v)&&v.length===3&&code(v[0])&&code(v[1])&&v[0]!==v[1]&&Number.isSafeInteger(v[2])&&v[2]>=3))}
  function schoolType(t,override,infer){
   if(t.rspoIds?.length)return t.schoolType;
@@ -23,6 +23,7 @@
   if(r.id==='122365'&&norm(r.locality)==='jaroszow'&&!norm(r.street)&&norm(r.house)==='98')return [50.9882846303353,16.4176739533297];
   return null;
  };
+ const registryPosition=r=>verifiedPosition(r)||(validPosition(r.position)?r.position:null);
  const validPosition=p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&p[0]>=49&&p[0]<=55&&p[1]>=14&&p[1]<=25;
  const norm=s=>String(s||'').toLowerCase().replace(/ł/g,'l').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
  const roman={i:'1',ii:'2',iii:'3',iv:'4',v:'5',vi:'6',vii:'7',viii:'8',ix:'9',x:'10',xi:'11',xii:'12'};
@@ -42,7 +43,7 @@
   const matched=new Map(),unmatched=new Map(),seen=new Set(),sites=new Map();
   for(const t of report?.matched||[])for(const id of t.rspoIds||[])matched.set(String(id),t);
   for(const r of report?.unmatched||[])unmatched.set(String(r.id),r.reason);
-  const position=r=>validPosition(r.position)?r.position:verifiedPosition(r);
+  const position=registryPosition;
   function put(p,record){
    const k=p.map(v=>v.toFixed(5)).join(',');
    if(!sites.has(k))sites.set(k,{position:p,records:[]});
@@ -82,17 +83,26 @@
   });
  }
  function matchRegister({schools,registry,locate,typeOf,distance,municipalities=[],originOverrides={}}){
-  const groups=new Map(),claimed=new Map(),unmatched=[],duplicate=new Set(),matched=[],added=[],recovered=[],manualConflicts=[];
+  const groups=new Map(),claimed=new Map(),unmatched=[],duplicate=new Set(),matched=[],added=[],recovered=[],manualConflicts=[],territoryFallback=[];
   const overrides=normalizeOrigins(originOverrides);
   schools=[...schools];
   const territories=new Set([...schools.map(t=>code(locate(t.p))),...municipalities.map(code)].filter(Boolean));
+  // A verified RSPO address may lie in a hole of an incomplete OSM boundary.
+  // Never discard it just because the polygon lookup returned nothing.
+  function locatedRecord(r){const p=registryPosition(r),actual=p&&code(locate(p)),official=code(r.municipality);
+   if(!p||!official||!territories.has(official))return null;
+   if(actual&&actual!==official&&!verifiedPosition(r))return null;
+   if(actual!==official&&!territoryFallback.some(v=>v.rspo===r.id))territoryFallback.push({rspo:r.id,name:r.name,official,actual,reason:'Potwierdzony adres SIO; niepełna lub sprzeczna geometria gminy'});
+   return p;
+  }
   for(const t of schools){const k=code(locate(t.p));if(!groups.has(k))groups.set(k,[]);groups.get(k).push(t)}
   for(const r of registry){
-   if(!territories.has(r.municipality))continue;
-   const point=validPosition(r.position)?r.position:verifiedPosition(r);
-   const p=validPosition(point)&&code(locate(point))===r.municipality?point:null;
+   if(!territories.has(code(r.municipality)))continue;
+   const point=registryPosition(r);
+   const p=locatedRecord(r);
    const candidate=[],nearby=[];
-   for(const t of groups.get(r.municipality)||[]){
+   const candidates=[...(groups.get(code(r.municipality))||[]),...(p?(groups.get(null)||[]).filter(t=>distance(t.p,p)<=.30):[])];
+   for(const t of candidates){
     const a=norm(t.name),b=norm(r.name),parent=norm(r.parentName),ak=numberKey(a),bk=numberKey(b),kind=typeOf(t);
     let score=0;
     const d=p?distance(t.p,p):Infinity;
@@ -112,7 +122,7 @@
    // compatible manual object and there is no second known campus nearby.
    if(!candidate.length&&p){
     const manualNearby=nearby.filter(t=>(t.capacity!==undefined||(t.studentOrigins||[]).length||String(t.id).startsWith('manual/'))&&(!t.rspo||String(t.rspo)===r.id)&&(typeOf(t)===r.kind||typeOf(t)==='unknown'));
-    const differentSite=registry.some(other=>other.id!==r.id&&other.municipality===r.municipality&&other.kind===r.kind&&(()=>{const q=validPosition(other.position)?other.position:verifiedPosition(other);return validPosition(q)&&distance(q,p)>.015&&distance(q,p)<=.24})());
+    const differentSite=registry.some(other=>other.id!==r.id&&other.municipality===r.municipality&&other.kind===r.kind&&(()=>{const q=registryPosition(other);return validPosition(q)&&distance(q,p)>.015&&distance(q,p)<=.24})());
     if(manualNearby.length===1&&!differentSite)candidate.push({t:manualNearby[0],score:60});
    }
    candidate.sort((a,b)=>b.score-a.score||String(a.t.id).localeCompare(String(b.t.id)));
@@ -147,7 +157,7 @@
    const entries=[...byType].sort((a,b)=>(b[0]===typeOf(t))-(a[0]===typeOf(t)));
    entries.forEach(([kind,rs],i)=>{
     const total=rs.reduce((s,r)=>s+r.students,0);
-    const newTarget={...t,id:i?t.id+'#SIO-'+kind:t.id,name:i?t.name+' – '+(kind==='primary'?'podstawowa':'ponadpodstawowa'):t.name,schoolType:kind,rspoIds:rs.map(r=>r.id),registryStudents:total,n:total,weight:total,capacity:total,studentOrigins:originsFor(rs,i||records.some(r=>Object.hasOwn(overrides,r.id))?[]:t.studentOrigins,overrides)};
+    const newTarget={...t,id:i?t.id+'#SIO-'+kind:t.id,name:i?t.name+' – '+(kind==='primary'?'podstawowa':'ponadpodstawowa'):t.name,schoolType:kind,schoolMunicipality:code(rs[0].municipality),rspoIds:rs.map(r=>r.id),registryStudents:total,n:total,weight:total,capacity:total,studentOrigins:originsFor(rs,i||records.some(r=>Object.hasOwn(overrides,r.id))?[]:t.studentOrigins,overrides)};
     if(!i&&(!norm(t.name)||['school','szkola','szkola podstawowa','szkola srednia'].includes(norm(t.name)))&&rs.length===1)newTarget.name=rs[0].name;
     if(t.registryAdded)added.push({id:newTarget.id,name:newTarget.name,kind,students:total,rspoIds:newTarget.rspoIds,position:newTarget.p});
     result.push(newTarget);matched.push({id:newTarget.id,name:newTarget.name,kind,students:total,rspoIds:newTarget.rspoIds,previousCapacity:t.capacity??null});
@@ -156,12 +166,12 @@
   const accepted=new Set(matched.flatMap(t=>t.rspoIds)),reasonById=new Map(unmatched.map(r=>[r.id,r.reason]));
   const verified=[];
   for(const r of registry){
-   if(!territories.has(r.municipality))continue;
-   const point=validPosition(r.position)?r.position:verifiedPosition(r);
-   if(!validPosition(point)||code(locate(point))!==r.municipality)continue;
+   if(!territories.has(code(r.municipality)))continue;
+   const point=locatedRecord(r);
+   if(!point)continue;
    verified.push({r,p:point});
    if(accepted.has(r.id))continue;
-   const t={id:'sio/'+r.id,p:point,name:r.name,schoolType:r.kind,street:r.street,house:r.house,rspo:r.id,rspoIds:[r.id],registryAdded:true,registryStudents:r.students,n:r.students,weight:r.students,capacity:r.students,studentOrigins:originsFor([r],[],overrides)};
+   const t={id:'sio/'+r.id,p:point,name:r.name,schoolType:r.kind,schoolMunicipality:code(r.municipality),street:r.street,house:r.house,rspo:r.id,rspoIds:[r.id],registryAdded:true,registryStudents:r.students,n:r.students,weight:r.students,capacity:r.students,studentOrigins:originsFor([r],[],overrides)};
    result.push(t);accepted.add(r.id);
    const item={id:t.id,name:t.name,kind:r.kind,students:r.students,rspoIds:t.rspoIds,position:point};
    added.push(item);matched.push({...item,previousCapacity:null});
@@ -179,11 +189,11 @@
    }
    duplicate.add(t);return false;
   });
-  return {schools:final,report:{matched,unmatched:unmatched.filter(r=>!accepted.has(r.id)),added,recovered,manualConflicts,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id)}};
+  return {schools:final,report:{matched,unmatched:unmatched.filter(r=>!accepted.has(r.id)),added,recovered,manualConflicts,territoryFallback,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id)}};
  }
  async function assign({data,budget,schools,manual=[],locate,typeOf,distance,emit,stage=async()=>{},populationUnits={},catchments=null}){
   if(!valid(data))throw Error('Nieprawidłowa macierz uczniów GUS');
-  const homes=[...budget.keys()],hc=new Map(homes.map(h=>[h,code(locate(h.p))])),tc=new Map(schools.map(t=>[t,code(locate(t.p))])),tt=new Map(schools.map(t=>[t,typeOf(t)]));
+  const homes=[...budget.keys()],hc=new Map(homes.map(h=>[h,code(h.municipality)||code(locate(h.p))])),tc=new Map(schools.map(t=>[t,code(t.schoolMunicipality)||code(locate(t.p))])),tt=new Map(schools.map(t=>[t,typeOf(t)]));
   const population=new Map(),homeGroups=new Map(),schoolGroups=new Map(),relations=new Map(),used=new Map(),initial=new Map(budget);
   for(const h of homes){const a=hc.get(h);if(!a)continue;population.set(a,(population.get(a)||0)+h.n);if(!homeGroups.has(a))homeGroups.set(a,[]);homeGroups.get(a).push(h)}
   for(const t of schools){const b=tc.get(t),kind=tt.get(t);if(!b)continue;const k=key(kind,'',b);if(!schoolGroups.has(k))schoolGroups.set(k,[]);schoolGroups.get(k).push(t)}
@@ -191,7 +201,8 @@
   function record(h,t,n,isManual){const kind=tt.get(t),a=hc.get(h),b=tc.get(t);if(!used.has(h))used.set(h,{primary:0,secondary:0});if(types.includes(kind))used.get(h)[kind]+=n;if(a&&b&&a!==b&&types.includes(kind)){const r=relation(kind,a,b);r[isManual?'manual':'automatic']+=n}}
   for(const {h,t,n} of manual){initial.set(h,(initial.get(h)||0)+n);record(h,t,n,true)}
   let externalOut=0,externalIn=0;
-  for(const kind of types)for(const [a,b,n] of data.flows[kind]){
+  for(const kind of types)for(const [rawA,rawB,n] of data.flows[kind]){
+   const a=code(rawA),b=code(rawB);if(a===b)continue;
    const hasHome=homeGroups.has(a),hasSchoolRegion=homeGroups.has(b)||schools.some(t=>tc.get(t)===b);
    if(!hasHome){if(hasSchoolRegion)externalIn+=n;continue}
    if(!hasSchoolRegion){externalOut+=n;continue}
@@ -245,6 +256,46 @@
      if(n){take(h,t,n);localPrimary.set(h,localPrimary.get(h)-n);localAssigned+=n}
     }
    }
+   // Registry enrolment is an observed count, not just a capacity ceiling.
+   // If the estimated 2:1 age split underfills a school, distribute additional
+   // pupils across its recognized catchment using remaining resident budgets.
+   // Reserve each home's fractional catchment shares before any school takes
+   // them, so overlapping catchments cannot double-count a pupil.
+   const extra=new Map();let extraAssigned=0;
+   for(const h of homes){
+    const w=catchments.weights.get(h),left=budget.get(h);if(!w||!left||!h.n)continue;
+    const shares=[...w].map(([id,res])=>({id,desired:left*res/h.n})).filter(x=>x.desired>0);
+    const total=Math.min(left,Math.round(shares.reduce((n,x)=>n+x.desired,0)));
+    for(const x of shares)x.n=Math.floor(x.desired);
+    let remaining=total-shares.reduce((n,x)=>n+x.n,0);
+    shares.sort((a,b)=>(b.desired%1)-(a.desired%1)||(carry.get(b.id)||0)-(carry.get(a.id)||0)||a.id.localeCompare(b.id));
+    for(let i=0;i<remaining&&i<shares.length;i++)shares[i].n++;
+    for(const x of shares){
+     carry.set(x.id,(carry.get(x.id)||0)+x.desired-x.n);
+     const t=byId.get(x.id);
+     if(!x.n||!t||t.registryStudents===undefined||hc.get(h)!==tc.get(t)||!available(t))continue;
+     if(!extra.has(x.id))extra.set(x.id,[]);
+     extra.get(x.id).push({h,n:x.n});
+    }
+   }
+   for(const [id,H] of extra){
+    const t=byId.get(id),sum=H.reduce((n,x)=>n+x.n,0),target=Math.min(sum,available(t));
+    if(!target)continue;
+    const amounts=H.map(x=>({...x,w:target*x.n/sum}));
+    let remain=target-amounts.reduce((n,x)=>n+Math.floor(x.w),0);
+    amounts.sort((a,b)=>(b.w%1)-(a.w%1));
+    for(const x of amounts){
+     const n=Math.min(Math.floor(x.w)+(remain>0?1:0),x.n,budget.get(x.h),available(t));
+     if(remain>0)remain--;
+     if(!n)continue;
+     take(x.h,t,n);localPrimary.set(x.h,Math.max(0,localPrimary.get(x.h)-n));
+     localAssigned+=n;extraAssigned+=n;
+     if(!totals.has(id))totals.set(id,{rspo:id,name:t.name,requested:0,assigned:0});
+     const row=totals.get(id);row.requested+=n;row.assigned+=n;
+     correction.requested+=n;correction.assigned+=n;
+    }
+   }
+   correction.enrolmentTopUp=extraAssigned;
    correction.capacityFallback=correction.requested-correction.assigned;correction.bySchool=[...totals.values()];
   }
   for(const [a,H] of homeGroups){
