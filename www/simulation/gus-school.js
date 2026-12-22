@@ -1,7 +1,7 @@
 /* GUS/SIO intermunicipal school OD quotas. Manual assignments have precedence. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.gusSchoolModel=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
- const VERSION=5,types=['primary','secondary'],code=x=>/^\d{6}[12345]$/.test(String(x))?String(x).replace(/[45]$/,'3'):null,key=(t,a,b)=>[t,a,b].join('|');
+ const VERSION=6,types=['primary','secondary'],code=x=>/^\d{6}[12345]$/.test(String(x))?String(x).replace(/[45]$/,'3'):null,key=(t,a,b)=>[t,a,b].join('|');
  function valid(d){return d?.version===1&&(!d.schools||Array.isArray(d.schools)&&d.schools.every(r=>typeof r.id==='string'&&code(r.municipality)&&types.includes(r.kind)&&typeof r.name==='string'&&Number.isSafeInteger(r.students)&&r.students>=0))&&/^\d{4}\/\d{4}$/.test(d.schoolYear)&&types.every(t=>Array.isArray(d.flows?.[t])&&d.flows[t].length&&d.flows[t].every(v=>Array.isArray(v)&&v.length===3&&code(v[0])&&code(v[1])&&v[0]!==v[1]&&Number.isSafeInteger(v[2])&&v[2]>=3))}
  function schoolType(t,override,infer){
   if(t.rspoIds?.length)return t.schoolType;
@@ -24,6 +24,15 @@
   return null;
  };
  const registryPosition=r=>verifiedPosition(r)||(validPosition(r.position)?r.position:null);
+ // Situs from the project, checked against the public school address lists.
+ // A satellite inferred from the map is explicitly not an independent RSPO enrolment.
+ function knownCampus(t,distance){
+  const n=norm(t.name),p=t.p||t.position;
+  if(!validPosition(p))return null;
+  if(n.includes('witkow')&&n.includes('filia')&&distance(p,[50.797153,16.130469])<=.08)return {rspo:'103381',reason:'Filia w Witkowie, Witków 89; brak liczby uczniów w imporcie SIO'};
+  if(numberKey(n)==='szkola podstawowa|6|regular'&&distance(p,[50.83855125,16.50505472])<=.08)return {rspo:'86800',reason:'SP6 Świdnica – drugi budynek (Jodłowa 21); brak rozdziału liczby uczniów pomiędzy budynki'};
+  return null;
+ }
  const validPosition=p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&p[0]>=49&&p[0]<=55&&p[1]>=14&&p[1]<=25;
  const norm=s=>String(s||'').toLowerCase().replace(/ł/g,'l').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
  const roman={i:'1',ii:'2',iii:'3',iv:'4',v:'5',vi:'6',vii:'7',viii:'8',ix:'9',x:'10',xi:'11',xii:'12'};
@@ -73,16 +82,18 @@
   if(record?.generatorId!=null)candidates.add(String(record.generatorId));
   for(const id of rspoIds)candidates.add('sio/'+id);
   for(const [id,d] of Object.entries(diagnostics)){
-   if(d?.rspoIds?.some(v=>rspoIds.includes(String(v))))candidates.add(id);
+   if(d?.rspoIds?.some(v=>rspoIds.includes(String(v)))||rspoIds.includes(String(d?.sharedEnrollmentRspo)))candidates.add(id);
   }
   const byId=new Map();
   for(const f of flows)if(f.kind==='school'&&f.poiId!=null&&candidates.has(String(f.poiId))){
    const id=String(f.poiId);if(!byId.has(id))byId.set(id,[]);byId.get(id).push(f);
   }
   const generatorId=[...candidates].find(id=>byId.has(id))??[...candidates].find(id=>Object.hasOwn(diagnostics,id))??record?.generatorId??null;
-  const records=byId.get(String(generatorId))||[],d=generatorId!=null?diagnostics[generatorId]:null;
+  const d=generatorId!=null?diagnostics[generatorId]:null,sharedCampus=String(d?.sharedEnrollmentRspo||'');
+  const generatorIds=sharedCampus?[...candidates].filter(id=>String(diagnostics[id]?.sharedEnrollmentRspo||'')===sharedCampus):generatorId!=null?[String(generatorId)]:[];
+  const records=generatorIds.flatMap(id=>byId.get(id)||[]);
   const sharedIds=d?.rspoIds?.map(String)||rspoIds;
-  return {generatorId,records,trips:records.reduce((n,f)=>n+Number(f.n||0),0),shared:sharedIds.length>1,sharedIds,position:d?.position??null};
+  return {generatorId,generatorIds,records,trips:records.reduce((n,f)=>n+Number(f.n||0),0),shared:sharedIds.length>1,sharedIds,position:d?.position??null};
  }
  function normalizeOrigins(input){
   const out={};
@@ -199,8 +210,24 @@
   // SIO replaces nearby uncalibrated estimates of the same kind (or unknown
   // kind). Explicit manual generators/regions and known different types
   // survive; possible conflicts are reported rather than silently deleted.
+  const verifiedMerges=[];
   const final=result.filter(t=>{
+   const canonical=t.id==='way/1119490546'&&norm(t.name)==='szkola podstawowa w marcinowicach'&&result.find(u=>u!==t&&u.rspoIds?.length===1&&u.rspoIds.includes('73767')&&distance(t.p,u.p)<=.12);
+   if(canonical&&!t.rspoIds?.length){
+    // Preserve a legacy manual catchment only if it does not compete with
+    // an explicit RSPO correction or a different canonical catchment.
+    const legacy=t.studentOrigins||[],current=canonical.studentOrigins||[];
+    if(legacy.length&&!Object.hasOwn(overrides,'73767')&&current.length&&JSON.stringify(current)!==JSON.stringify(legacy)){
+     manualConflicts.push({id:t.id,name:t.name,rspoIds:['73767'],reason:'Duplikat Marcinowice: sprzeczne rejony ręczne – wymaga rozstrzygnięcia'});
+     return true;
+    }
+    if(legacy.length&&!current.length&&!Object.hasOwn(overrides,'73767'))canonical.studentOrigins=originsFor([{id:'73767',students:canonical.registryStudents}],[],{'73767':legacy});
+    duplicate.add(t);
+    verifiedMerges.push({id:t.id,name:t.name,position:t.p,canonicalId:canonical.id,rspoIds:['73767'],reason:'Potwierdzony drugi zapis tej samej szkoły, ul. Kolejowa 18'});
+    return false;
+   }
    if(t.rspoIds?.length)return true;
+   if(knownCampus(t,distance))return true;
    const kind=typeOf(t),near=verified.filter(({r,p})=>(kind===r.kind||kind==='unknown')&&distance(t.p,p)<=.12);
    if(!near.length)return true;
    if(t.capacity!==undefined||(t.studentOrigins||[]).length||String(t.id).startsWith('manual/')||t.rspo){
@@ -208,7 +235,50 @@
    }
    duplicate.add(t);return false;
   });
-  return {schools:final,report:{matched,unmatched:unmatched.filter(r=>!accepted.has(r.id)),added,recovered,manualConflicts,territoryFallback,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id)}};
+  const sharedCampuses=[];
+  for(const t of final){
+   if(t.rspoIds?.length)continue;
+   const campus=knownCampus(t,distance);
+   if(!campus||campus.rspo!=='86800')continue; // Witków is a separate RSPO institution.
+   const canonical=final.find(u=>u.rspoIds?.length===1&&u.rspoIds.includes(campus.rspo));
+   if(!canonical||typeOf(t)!=='primary'||t.capacity!==undefined||(t.studentOrigins||[]).length)continue;
+   const group=canonical.sharedEnrollmentPool||{remaining:canonical.capacity,total:canonical.registryStudents};
+   if(!Number.isFinite(group.remaining)||!Number.isFinite(group.total))continue;
+   for(const site of [canonical,t]){
+    site.sharedEnrollmentPool=group;
+    site.sharedEnrollmentRspo=campus.rspo;
+    // The existing manual and automatic allocators both debit capacity.
+    // Share that one counter, but do not claim independent school totals.
+    Object.defineProperty(site,'capacity',{enumerable:true,configurable:true,get:()=>group.remaining,set:n=>{group.remaining=Math.max(0,n)}});
+   }
+   t.schoolType='primary';t.schoolMunicipality=canonical.schoolMunicipality;
+   sharedCampuses.push({id:t.id,canonicalId:canonical.id,rspo:campus.rspo,total:group.total,reason:'Wspólny limit SIO dla czynnych budynków; rozkład modelowy wg obwodów i odległości, nie dane o klasach'});
+  }
+  return {schools:final,report:{matched,unmatched:unmatched.filter(r=>!accepted.has(r.id)),added,recovered,manualConflicts,territoryFallback,verifiedMerges,sharedCampuses,matchedStudents:matched.reduce((s,r)=>s+r.students,0),suppressedDuplicates:[...duplicate].filter(t=>!claimed.has(t)).map(t=>t.id),duplicateDetails:[...duplicate].filter(t=>!claimed.has(t)&&!final.includes(t)).map(t=>({id:t.id,name:t.name,position:t.p}))}};
+ }
+ // The flow count is all generated school journeys, including returns.
+ // Missing RSPO does not establish that a school has closed.
+ function generatorAudit({diagnostics={},flows=[],report=null,closed=[],distance=(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70)}={}){
+  const rows=new Map(),conflicts=new Map((report?.manualConflicts||[]).map(r=>[String(r.id),r]));
+  const put=(id,data)=>rows.set(String(id),{id:String(id),trips:0,students:null,...data});
+  for(const [id,d] of Object.entries(diagnostics)){
+   if(!d.generatorKinds?.includes('school')&&!d.schoolType&&!d.rspoIds?.length)continue;
+   const conflict=conflicts.get(id),ids=d.rspoIds||[],campus=!ids.length&&knownCampus(d,distance);
+   put(id,{name:d.name||id,position:d.position,rspoIds:ids,students:(d.studentsManual||0)+(d.studentsAutomatic||0),declared:d.registryStudents??d.studentsDeclared??null,relatedRspo:campus?.rspo??null,status:conflict?'conflict':ids.length?'matched':campus?'campus':report?'unverified':'no-register',reason:conflict?.reason||(d.sharedEnrollmentRspo?'Wspólny limit uczniów SIO dla kilku budynków; rozkład modelowy według obwodów i odległości':campus?.reason)||(!ids.length?(report?'Brak dopasowania do SIO; możliwa filia, inny budynek lub nieaktualny OSM':'Nie przeprowadzono dopasowania do rejestru'):null)});
+  }
+  for(const f of flows)if(f.kind==='school'){
+   const id=String(f.poiId??'unknown');
+   if(!rows.has(id))put(id,{name:id,position:null,status:'unverified',reason:'Potok bez diagnostyki generatora',rspoIds:[]});
+   rows.get(id).trips+=Number(f.n)||0;
+  }
+  for(const r of closed)put(r.id,{...r,status:'closed',students:0,trips:0,rspoIds:[]});
+  const merges=new Map((report?.verifiedMerges||[]).map(r=>[String(r.id),r]));
+  for(const r of report?.duplicateDetails||[]){
+   if(rows.has(String(r.id)))continue;
+   const merge=merges.get(String(r.id));
+   put(r.id,{...r,...merge,status:'duplicate',students:0,trips:0,reason:merge?.reason||'Zastąpiono oszacowanie dopasowanym generatorem SIO'});
+  }
+  return {registryAvailable:!!report,rows:[...rows.values()].sort((a,b)=>(a.status==='matched')-(b.status==='matched')||b.trips-a.trips||a.name.localeCompare(b.name,'pl'))};
  }
  async function assign({data,budget,schools,manual=[],locate,typeOf,distance,emit,stage=async()=>{},populationUnits={},catchments=null}){
   if(!valid(data))throw Error('Nieprawidłowa macierz uczniów GUS');
@@ -258,6 +328,10 @@
   if(catchments){
    const byId=new Map(),totals=new Map(),carry=new Map();
    for(const t of schools)if(tt.get(t)==='primary')for(const id of t.rspoIds||[])byId.set(String(id),t);
+   const campusOf=(id,h)=>{
+    const main=byId.get(id);if(!main?.sharedEnrollmentPool)return main;
+    return schools.filter(t=>t.sharedEnrollmentPool===main.sharedEnrollmentPool).reduce((best,t)=>distance(h.p,t.p)<distance(h.p,best.p)?t:best,main);
+   };
    for(const h of homes){
     const w=catchments.weights.get(h),p=localPrimary.get(h);if(!w||!p||!h.n)continue;
     const shares=[...w].map(([id,res])=>({id,desired:p*res/h.n})).filter(v=>v.desired>0);
@@ -268,7 +342,7 @@
     for(let i=0;i<remaining&&i<shares.length;i++)shares[i].n++;
     for(const x of shares){
      carry.set(x.id,(carry.get(x.id)||0)+x.desired-x.n);
-     const t=byId.get(x.id),n=t&&hc.get(h)===tc.get(t)?Math.min(x.n,budget.get(h),localPrimary.get(h),available(t)):0;
+     const t=campusOf(x.id,h),n=t&&hc.get(h)===tc.get(t)?Math.min(x.n,budget.get(h),localPrimary.get(h),available(t)):0;
      if(!totals.has(x.id))totals.set(x.id,{rspo:x.id,name:t?.name||null,requested:0,assigned:0});
      const row=totals.get(x.id);row.requested+=x.n;row.assigned+=n;
      correction.requested+=x.n;correction.assigned+=n;
@@ -307,7 +381,7 @@
      const n=Math.min(Math.floor(x.w)+(remain>0?1:0),x.n,budget.get(x.h),available(t));
      if(remain>0)remain--;
      if(!n)continue;
-     take(x.h,t,n);localPrimary.set(x.h,Math.max(0,localPrimary.get(x.h)-n));
+     take(x.h,campusOf(id,x.h)||t,n);localPrimary.set(x.h,Math.max(0,localPrimary.get(x.h)-n));
      localAssigned+=n;extraAssigned+=n;
      if(!totals.has(id))totals.set(id,{rspo:id,name:t.name,requested:0,assigned:0});
      const row=totals.get(id);row.requested+=n;row.assigned+=n;
@@ -333,5 +407,5 @@
   const out=[...relations.values()].map(({plan,...r})=>({...r,assigned:r.manual+r.automatic,delta:r.manual+r.automatic-r.target}));
   return {schoolYear:data.schoolYear,suppressionBelow:data.suppressionBelow,relations:out,externalOut,externalIn,localAssigned,catchments:correction,unassigned:[...budget.values()].reduce((a,b)=>a+b,0),unknownSchools:schools.filter(t=>!types.includes(tt.get(t))).length};
  }
- return {VERSION,valid,schoolType,assign,matchRegister,mapSchools,schoolFlowView,normalizeOrigins};
+ return {VERSION,valid,schoolType,assign,matchRegister,mapSchools,schoolFlowView,normalizeOrigins,generatorAudit};
 });

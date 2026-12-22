@@ -95,3 +95,54 @@ const assert=require('node:assert/strict'),m=require('../www/simulation/gus-scho
  const res=m.matchRegister({schools:[{id:'manual/k',p,name:'Ręcznie dodana szkoła',capacity:95,studentOrigins:[o],kind:'unknown'}],registry,municipalities:[A],locate:()=>A,typeOf:t=>t.kind||'primary',distance:(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70)});
  assert.equal(res.schools.length,1);assert.equal(res.schools[0].id,'manual/k');assert.equal(res.schools[0].capacity,85);assert.equal(res.schools[0].studentOrigins[0].count,20);
 }
+{
+ const A='0219042',p=[50.876371815,16.584295277],q=[50.87603455,16.583936519],legacy=[{lat:50.88,lon:16.58,radius:1,count:9}];
+ const distance=(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70);
+ const registry=[{id:'73767',municipality:A,kind:'primary',name:'SZKOŁA PODSTAWOWA IM. LOTNIKÓW POLSKICH W MARCINOWICACH',students:336,position:p}];
+ const schools=[{id:'way/223014935',name:registry[0].name,p,n:1},{id:'way/1119490546',name:'Szkoła Podstawowa w Marcinowicach',p:q,n:1,capacity:11,studentOrigins:legacy}];
+ const opts={schools,registry,locate:()=>A,typeOf:()=> 'primary',distance};
+ const result=m.matchRegister(opts);
+ assert.equal(result.schools.length,1);assert.equal(result.schools[0].capacity,336);
+ assert.deepEqual(result.schools[0].studentOrigins,legacy);
+ assert.equal(result.report.verifiedMerges.length,1);assert.equal(result.report.duplicateDetails.length,1);
+ const corrected=m.matchRegister({...opts,originOverrides:{73767:[]}});
+ assert.deepEqual(corrected.schools[0].studentOrigins,[]);
+ const ambiguous=m.matchRegister({...opts,schools:[{...schools[0],studentOrigins:[{...legacy[0],count:4}]},schools[1]]});
+ assert.equal(ambiguous.schools.length,2);assert.equal(ambiguous.report.verifiedMerges.length,0);
+ const missing=m.matchRegister({...opts,registry:[]});assert.equal(missing.schools.length,2);
+ const diagnostics={
+  good:{name:'Marcinowice',generatorKinds:['school'],position:p,rspoIds:['73767'],studentsManual:9,studentsAutomatic:15,registryStudents:336},
+  old:{name:'Niezweryfikowana szkoła',schoolType:'primary',position:q,studentsAutomatic:6},
+  campus:{name:'Szkoła Podstawowa nr 6',schoolType:'primary',position:[50.83855125,16.50505472],studentsAutomatic:12},
+  clinic:{name:'Przychodnia',generatorKinds:['clinic']}
+ };
+ const audit=m.generatorAudit({diagnostics,flows:[{kind:'school',poiId:'old',n:6},{kind:'school',poiId:'old',n:3.6},{kind:'school',poiId:'old',n:2.4},{kind:'school',poiId:'good',n:48},{kind:'clinic',poiId:'old',n:500}],report:result.report,closed:[{id:'closed',name:'SP1 Głuszyca',position:[50.66,16.37]}]});
+ const byId=id=>audit.rows.find(r=>r.id===id);
+ assert.equal(byId('old').trips,12);assert.equal(byId('old').status,'unverified');
+ assert.equal(byId('good').students,24);assert.equal(byId('good').trips,48);assert.equal(byId('good').declared,336);
+ assert.equal(byId('campus').status,'campus');assert.equal(byId('campus').relatedRspo,'86800');
+ assert.equal(byId('closed').status,'closed');assert.equal(byId('way/1119490546').status,'duplicate');assert(!byId('clinic'));
+ assert.equal(m.generatorAudit({diagnostics}).rows.find(r=>r.id==='old').status,'no-register');
+ console.log('School generator audit: confirmed alias, manual origins, uncertain sites, school-only all-day flows, closed and duplicate records OK');
+}
+(async()=>{
+ const A='0219011',B='0219021',p=[50.8442799,16.4974593275],q=[50.83855125,16.50505472];
+ const distance=(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70);
+ const registry=[{id:'86800',municipality:A,kind:'primary',name:'Szkoła podstawowa nr 6',students:20,position:p}];
+ const result=m.matchRegister({schools:[{id:'main',name:registry[0].name,p,n:1},{id:'campus',name:registry[0].name,p:q,n:1}],registry,locate:()=>A,typeOf:()=> 'primary',distance});
+ assert.equal(result.schools.length,2);
+ assert.equal(result.report.sharedCampuses.length,1);assert.equal(result.report.matchedStudents,20);
+ const home1={p,n:100},home2={p:q,n:100},budget=new Map([[home1,15],[home2,15]]),records=[];
+ const weights=new Map([[home1,new Map([['86800',100]])],[home2,new Map([['86800',100]])]]);
+ const data={version:1,schoolYear:'2025/2026',flows:{primary:[[B,A,3]],secondary:[[B,A,3]]}};
+ const r=await m.assign({data,budget,schools:result.schools,locate:()=>A,typeOf:()=> 'primary',distance,emit:(h,t,n)=>records.push({h,t,n}),catchments:{weights,stats:{}}});
+ assert.equal(records.reduce((n,x)=>n+x.n,0),20);assert.equal(r.unassigned,10);
+ assert(records.filter(x=>x.h===home1).every(x=>x.t.id==='main'));
+ assert(records.filter(x=>x.h===home2).every(x=>x.t.id==='campus'));
+ assert(result.schools.every(t=>t.capacity===0));
+ console.log('Multi-campus school: shared enrolment, nearest building and no duplication OK');
+})().catch(err=>{console.error(err);process.exitCode=1});
+{
+ const v=m.schoolFlowView({record:{id:'86800',generatorId:'main'},diagnostics:{main:{rspoIds:['86800'],sharedEnrollmentRspo:'86800'},site:{sharedEnrollmentRspo:'86800'},other:{rspoIds:['3']}},flows:[{kind:'school',poiId:'main',n:10},{kind:'school',poiId:'site',n:12},{kind:'school',poiId:'other',n:99}]});
+ assert.equal(v.trips,22);assert.deepEqual(v.generatorIds,['main','site']);
+}
