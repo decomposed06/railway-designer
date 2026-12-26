@@ -16,7 +16,7 @@
   const local=new Map(),generator=new Map();let localTrips=0,generatorTrips=0;
   function add(map,f,a,b,n,kz){
    const v=map.get(f.kind)||{in:0,out:0,kzIn:0,kzOut:0};
-   if(b){v.in+=n;v.kzIn+=kz}if(a){v.out+=n;v.kzOut+=kz}map.set(f.kind,v);
+   if(b){v.in+=n*Number(b);v.kzIn+=kz*Number(b)}if(a){v.out+=n*Number(a);v.kzOut+=kz*Number(a)}map.set(f.kind,v);
   }
   for(const f of flows){
    const a=key(f.a),b=key(f.b),near=a===cell||b===cell,exact=ids&&f.poiId!=null&&ids.has(String(f.poiId));
@@ -24,7 +24,18 @@
    const n=Number(f.n);if(!Number.isFinite(n)||n<=0)continue;
    const kz=n*share(f);
    if(near){localTrips+=n;add(local,f,a===cell,b===cell,n,kz)}
-   if(exact){generatorTrips+=n;const position=diagnostics[String(f.poiId)]?.position;const target=position?key(position):cell;add(generator,f,a===target,b===target,n,kz)}
+   if(exact){
+    generatorTrips+=n;const position=diagnostics[String(f.poiId)]?.position,target=position?key(position):cell;
+    let from=a===target?1:0,to=b===target?1:0;
+    // In a local OD cell, both ends can match the cell. The generator is
+    // only one end of the actual journey; never count a single trip twice.
+    if(from===to){
+     if(f.kind==='work'&&(f.workHome===0||f.workHome===1)){from=f.workHome===1?1:0;to=1-from}
+     else if(position){const da=Math.hypot((f.a[0]-position[0])*111,(f.a[1]-position[1])*70),db=Math.hypot((f.b[0]-position[0])*111,(f.b[1]-position[1])*70);from=da===db?.5:da<db?1:0;to=1-from}
+     else{from=to=.5}
+    }
+    add(generator,f,from,to,n,kz);
+   }
   }
   return {local,generator,localTrips,generatorTrips};
  }

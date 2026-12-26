@@ -15,6 +15,12 @@ assert.equal(stats.local.has('rail'),false);
 assert.equal(model.matches(flows[2],{ids},key),false);
 assert.equal(model.matches(flows[2],{cell:key(a)},key),true);
 assert.equal(model.matches(flows[4],{cell:key(a)},key),false);
+// A same-cell round trip contributes once per leg, not twice to the target.
+const same=[{a:[1,1],b:[1,1],n:12,kind:'office',poiId:'office'},{a:[1,1],b:[1,1],n:12,kind:'office',poiId:'office'}];
+const sameStats=model.summarize(same,{cell:key(a),ids:new Set(['office']),key,share:()=>.2,diagnostics:{office:{position:a}}});
+assert.equal(sameStats.generator.get('office').in,12);
+assert.equal(sameStats.generator.get('office').out,12);
+assert.equal(sameStats.generatorTrips,24);
 console.log('Building demand: OK');
 
 const rect=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]];

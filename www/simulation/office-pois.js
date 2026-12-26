@@ -9,6 +9,7 @@ const publicOfficeModel=(()=>{
   if(t.highway||t.public_transport||t.railway||t.place||t.shop||['bus_station','parking','clinic','doctors','hospital','restaurant','cafe'].includes(amenity)||/^(parking|przystanek|ksero)\b/.test(name))return null;
   const type=(label,weight,rangeFactor,scope='distance')=>({label,weight,rangeFactor,scope});
   if(/wydzial .*cudzoziemcow|spraw cudzoziemcow|wydzial paszportow|punkt paszportow|biuro paszportow/.test(name)||['immigration','passport'].includes(gov))return type('Sprawy cudzoziemców / paszporty',16,4,'province');
+  if(/urz(ad|edu) marszalkowski|urz(ad|edu) marszalkowskiego/.test(name))return type('Urząd marszałkowski',16,4,'province');
   if(/urz(ad|edu) wojewodzki|delegatura .*urz(edu|ad) wojewodzki/.test(name)||['regional_government','provincial_government'].includes(gov))return type('Urząd wojewódzki / delegatura',16,4,'province');
   if(/starostwo|urzad powiatowy/.test(name)||['county_government','district_government'].includes(gov))return type('Starostwo powiatowe',12,2.5,'county');
   if(/\bzus\b|zaklad ubezpieczen spolecznych/.test(name)||['social_security','social_insurance'].includes(gov))return type('ZUS / ubezpieczenia społeczne',12,2.5,'preferCounty');
@@ -32,7 +33,7 @@ const publicOfficeModel=(()=>{
   // Prefer a named, specifically classified object over an anonymous building
   // with the same nearby mapped function; keep different named institutions.
   candidates.sort((a,b)=>Number(!!b.name)-Number(!!a.name)||b.weight-a.weight);
-  const out=[];for(const t of candidates){if(out.some(v=>distance(v.p,t.p)<.15&&(normalize(v.name)===normalize(t.name)||(!v.name||!t.name)&&(v.label===t.label||v.weight===2||t.weight===2))))continue;out.push(t)}return out;
+  const out=[];for(const t of candidates){const duplicate=out.find(v=>distance(v.p,t.p)<.15&&(normalize(v.name)===normalize(t.name)||(!v.name||!t.name)&&(v.label===t.label||v.weight===2||t.weight===2)));if(duplicate){if(t.id!=null&&String(t.id)!==String(duplicate.id))duplicate.aliases.push(String(t.id));continue}out.push({...t,aliases:[]})}return out;
  }
 
  // The actual administrative service area is distinct from the office address.
@@ -108,5 +109,30 @@ const publicOfficeModel=(()=>{
   function describe(area){const codes=area?.codes||[];return codes.length?area.source+': '+codes.map(description).join(', '):area?.source||'Model odległościowy'}
   return {available,locate,service,match,describe,counts:{municipalities:municipal.length,counties:counties.length,provinces:provinces.length}};
  }
- return {classify,targets,center,territories};
+ // A blank override means automatic; zero is a deliberate disabled generator.
+ function normalizeOverrides(data){
+  const out={};for(const [id,n] of Object.entries(data||{}))if(/^(node|way|relation)\/\d+$/.test(id)&&Number.isInteger(n)&&n>=0&&n<=1000000)out[id]=n;return out;
+ }
+ function overrideFor(t,overrides){
+  for(const id of [String(t.id),...(t.aliases||[])])if(Object.hasOwn(overrides,id))return overrides[id];return null;
+ }
+ // A declared number REPLACES the original estimate for this destination.
+ // Distribute it over eligible inhabited cells proportionally to population,
+ // territorial preference and the same distance deterrence used by the model.
+ function declaredOrigins(t,homes,n,{territories,range,distance}){
+  if(!n)return {allocations:[],assigned:0,unassigned:0};
+  const candidates=[],radius=Math.max(.1,range*(t.rangeFactor||1));
+  let max=-Infinity;for(const h of homes){
+   if(!(h.n>0))continue;const d=distance(h.p,t.p),relation=territories.match(territories.locate(h.p),t.service);
+   if(!relation.allowed||(!relation.territorial&&d>radius)||!(relation.multiplier>0)||!Number.isFinite(d))continue;
+   const log=Math.log(h.n)+Math.log(relation.multiplier)-4.5*d/radius;max=Math.max(max,log);candidates.push({h,relation,log});
+  }
+  if(!candidates.length)return {allocations:[],assigned:0,unassigned:n};
+  let sum=0;for(const v of candidates){v.w=Math.exp(v.log-max);sum+=v.w}
+  let assigned=0;for(const v of candidates){const q=n*v.w/sum;v.n=Math.floor(q);v.frac=q-v.n;assigned+=v.n}
+  candidates.sort((a,b)=>b.frac-a.frac||a.h.p[0]-b.h.p[0]||a.h.p[1]-b.h.p[1]);
+  for(let i=0;i<n-assigned;i++)candidates[i].n++;
+  return {allocations:candidates.filter(v=>v.n>0),assigned:n,unassigned:0};
+ }
+ return {classify,targets,center,territories,normalizeOverrides,overrideFor,declaredOrigins};
 })();

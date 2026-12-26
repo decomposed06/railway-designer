@@ -39,7 +39,7 @@ popup.children.find(e=>e.tag==='button').onclick();
 assert.equal(ctx.filter.value,'school');assert.equal(ctx.allDay.checked,true);assert.equal(draws,1);
 assert.deepEqual(records.filter(f=>building.matches(f,{cell:ctx.manualFocus,ids:ctx.manualPoiFocus},key)).map(f=>f.poiId),['node/2','node/20']);
 const html=fs.readFileSync('www/simulation/index.html','utf8'),reports=fs.readFileSync('www/simulation/reports.js','utf8');
-assert(html.indexOf('generator-ranking.js?v=1')<html.indexOf('demand.js?v=unified-object-1'));
+assert(html.indexOf('generator-ranking.js?v=1')<html.indexOf('demand.js?v=object-flows-office-1'));
 assert.match(src,/showAll\.textContent='Pokaż wszystkie'/);
 assert.match(reports,/generatorRanking=all\.slice\(0,20\)/);
 assert.match(reports,/r\.p\?rptPoint\(win,r\.p,r\.name/);
