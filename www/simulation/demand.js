@@ -612,7 +612,7 @@ function kindergartenReport(){
  const records=new Map();for(const f of flows)if(f.kind==='kindergarten'&&f.poiId!=null){const id=String(f.poiId),rows=records.get(id)||[];rows.push(f);records.set(id,rows)}
  const share=transitShareModel();return Object.entries(poiDiagnostics).filter(([,d])=>d.kind==='kindergarten').map(([id,d])=>{const stats=kindergartenDemandModel.stats(records.get(id)||[],share);return {id,name:d.name||id,p:d.position,children:d.childrenDeclared,assigned:d.childrenAssigned,workers:d.workersDeclared??null,workerAssigned:d.workersAssigned??null,trips:stats.trips,potential:stats.potential,peakIn:Math.max(0,...stats.hours.map(h=>h.potentialIn)),peakOut:Math.max(0,...stats.hours.map(h=>h.potentialOut))}})
 }
-let shareCache=null;
+let shareCache=null,generatorRankCache=null,generatorRankingView=null;
 function transitShareModel(){
  const base=Number(modeShare.value)/100,weights=travellerWeights(),dynamic=dynamicShare.checked,diagnostics=poiDiagnostics,signature=JSON.stringify([base,dynamic,weights,travellerComposition(),generatorOverrides]);
  if(shareCache&&shareCache.flows===flows&&shareCache.hubs===residentialHubs&&shareCache.diagnostics===diagnostics&&shareCache.signature===signature)return shareCache.share;
@@ -752,7 +752,7 @@ const lineDiagnostics=new WeakMap();
 const simulationReports=createSimulationReports({
  matomiStatus,currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,kindergartenReport,railReport,
  gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key:p=>key(p),map,L,
- getLines:()=>lines,getReports:()=>({latestReport,previousReport}),getOccupancy:()=>Number(occupancy.value),cycleKm,getMissedSnapshot:()=>missedPayload()
+ getLines:()=>lines,getReports:()=>({latestReport,previousReport}),getOccupancy:()=>Number(occupancy.value),cycleKm,getMissedSnapshot:()=>missedPayload(),getGeneratorRanking:generatorRankingData
 });
 reportButton.onclick=()=>simulationReports.openNetworkReport();
 function lineAnalysisSvg(line,d,rows,marked=[],analysisY=0){const p=line.path,esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c])),labels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',rail:'Kolej – dojazdy',tourism:'Turystyka i kultura'},palette={work:'#2563eb',school:'#9333ea',kindergarten:'#a855f7',shop:'#059669',clinic:'#dc2626',hospital:'#be123c',office:'#64748b',rail:'#4338ca',tourism:'#b45309'};let svg='';
@@ -2386,7 +2386,7 @@ async function drawRoadFlows(period,periodTotal,version){
   info.textContent='Potoki drogowe: '+periodTotal.toLocaleString('pl-PL')+' podróży · '+count.toLocaleString('pl-PL')+' odcinków na mapie · bez połączenia: '+result.missed.toLocaleString('pl-PL')+' podróży'+(!count?' · Sprawdź filtr minimalnego potoku lub zasięg dróg.':'');
  }catch(e){if(current()){console.error('Potoki po drogach',e);info.textContent='Nie można wyznaczyć potoków po drogach: '+e.message+' · przełącz funkcję ponownie, aby spróbować jeszcze raz.'}}
 }
-function draw(){if(officeSummarySource!==flows){officeSummarySource=flows;renderSioSchools();const preschools=Object.values(poiDiagnostics).filter(d=>d.kind==='kindergarten'),kids=preschools.reduce((n,d)=>n+d.childrenAssigned,0),missing=preschools.reduce((n,d)=>n+(d.childrenDeclared==null?0:Math.max(0,d.childrenDeclared-d.childrenAssigned)),0);preschoolStatus.textContent=preschools.length?'Przedszkola: '+preschools.length+' · dzieci: '+kids.toLocaleString('pl-PL')+' · brak przydziału z deklaracji: '+missing.toLocaleString('pl-PL')+' · podróże z opiekunami: '+flows.filter(f=>f.kind==='kindergarten').reduce((n,f)=>n+Number(f.n),0).toLocaleString('pl-PL')+'/dobę':'Przedszkola: wygeneruj podróże w nowym modelu';const records=flows.filter(f=>f.kind==='office'),trips=records.reduce((n,f)=>n+Number(f.n),0),ids=new Set(records.map(f=>f.poiId).filter(id=>id!=null)),territorial=records.filter(f=>f.assignment==='office-territorial').reduce((n,f)=>n+Number(f.n),0);officeStatus.textContent=flows.length?'Urzędy: '+(trips/2).toLocaleString('pl-PL')+' wizyt/dobę · '+ids.size+' obiektów · terytorialnie: '+(territorial/2).toLocaleString('pl-PL')+' wizyt'+(officeMissingVisits===null?' · starsze potoki, wygeneruj ponownie':' · nieprzypisane wizyty: '+officeMissingVisits.toLocaleString('pl-PL')):'Urzędy: brak wczytanych potoków';}const version=++drawVersion;demandPane.style.display=(map.hasLayer(flowToggle)||manualFocus)?'':'none';layer.clearLayers();const focusScope=manualFocus?{cell:manualFocus,ids:manualPoiFocus===null?null:manualPoiFocus instanceof Set?manualPoiFocus:new Set([String(manualPoiFocus)])}:null;const scoped=flows.filter(f=>(!focusScope||buildingDemandModel.matches(f,focusScope,key))&&(filter.value==='all'||filter.value===f.kind)&&(!bounds||((direction.value!=='to'&&bounds.contains(f.a))||(direction.value!=='from'&&bounds.contains(f.b)))));const hourly=Array(24).fill(0);for(const f of scoped)hourly[Number(f.hour)]+=Number(f.n);const ctx=chart.getContext('2d');ctx.clearRect(0,0,280,100);const peak=Math.max(1,...hourly);for(let i=0;i<24;i++){const h=hourly[i]/peak*75;ctx.fillStyle=i===Number(hour.value)?'#2563eb':'#94a3b8';ctx.fillRect(i*11.5,80-h,9,h)}ctx.fillStyle='#64748b';ctx.font='10px sans-serif';for(let i=0;i<24;i+=4)ctx.fillText(String(i).padStart(2,'0'),i*11.5,94);chart.title='Szczyt: '+peak+' podróży/h';const period=scoped.filter(f=>allDay.checked||Number(f.hour)===Number(hour.value));const periodTotal=period.reduce((a,f)=>a+Number(f.n),0);const selected=period.filter(f=>f.n>0&&(manualFocus||f.n>=Math.max(1,Number(min.value)||1)));visible=selected;if(roadMode.checked){void drawRoadFlows(period,periodTotal,version);return;}let sum=0;for(const f of selected){sum+=f.n;L.polyline([f.a,f.b],{renderer:canvas,pane:'demandFlows',color:({work:'#2563eb',school:'#9333ea',kindergarten:'#a855f7',shop:'#d97706',clinic:'#dc2626',hospital:'#be123c',office:'#475569',tourism:'#059669'})[f.kind],weight:Math.min(9,1+Math.sqrt(f.n)/3),opacity:.35,interactive:false}).addTo(layer)}info.textContent=(allDay.checked?'Cała doba':String(hour.value).padStart(2,'0')+':00')+' – '+periodTotal.toLocaleString('pl-PL')+' podróży (na mapie: '+sum.toLocaleString('pl-PL')+'); cała doba: '+flows.reduce((s,f)=>s+f.n,0).toLocaleString('pl-PL');}
+function draw(){refreshGeneratorRanking();if(officeSummarySource!==flows){officeSummarySource=flows;renderSioSchools();const preschools=Object.values(poiDiagnostics).filter(d=>d.kind==='kindergarten'),kids=preschools.reduce((n,d)=>n+d.childrenAssigned,0),missing=preschools.reduce((n,d)=>n+(d.childrenDeclared==null?0:Math.max(0,d.childrenDeclared-d.childrenAssigned)),0);preschoolStatus.textContent=preschools.length?'Przedszkola: '+preschools.length+' · dzieci: '+kids.toLocaleString('pl-PL')+' · brak przydziału z deklaracji: '+missing.toLocaleString('pl-PL')+' · podróże z opiekunami: '+flows.filter(f=>f.kind==='kindergarten').reduce((n,f)=>n+Number(f.n),0).toLocaleString('pl-PL')+'/dobę':'Przedszkola: wygeneruj podróże w nowym modelu';const records=flows.filter(f=>f.kind==='office'),trips=records.reduce((n,f)=>n+Number(f.n),0),ids=new Set(records.map(f=>f.poiId).filter(id=>id!=null)),territorial=records.filter(f=>f.assignment==='office-territorial').reduce((n,f)=>n+Number(f.n),0);officeStatus.textContent=flows.length?'Urzędy: '+(trips/2).toLocaleString('pl-PL')+' wizyt/dobę · '+ids.size+' obiektów · terytorialnie: '+(territorial/2).toLocaleString('pl-PL')+' wizyt'+(officeMissingVisits===null?' · starsze potoki, wygeneruj ponownie':' · nieprzypisane wizyty: '+officeMissingVisits.toLocaleString('pl-PL')):'Urzędy: brak wczytanych potoków';}const version=++drawVersion;demandPane.style.display=(map.hasLayer(flowToggle)||manualFocus)?'':'none';layer.clearLayers();const focusScope=manualFocus?{cell:manualFocus,ids:manualPoiFocus===null?null:manualPoiFocus instanceof Set?manualPoiFocus:new Set([String(manualPoiFocus)])}:null;const scoped=flows.filter(f=>(!focusScope||buildingDemandModel.matches(f,focusScope,key))&&(filter.value==='all'||filter.value===f.kind)&&(!bounds||((direction.value!=='to'&&bounds.contains(f.a))||(direction.value!=='from'&&bounds.contains(f.b)))));const hourly=Array(24).fill(0);for(const f of scoped)hourly[Number(f.hour)]+=Number(f.n);const ctx=chart.getContext('2d');ctx.clearRect(0,0,280,100);const peak=Math.max(1,...hourly);for(let i=0;i<24;i++){const h=hourly[i]/peak*75;ctx.fillStyle=i===Number(hour.value)?'#2563eb':'#94a3b8';ctx.fillRect(i*11.5,80-h,9,h)}ctx.fillStyle='#64748b';ctx.font='10px sans-serif';for(let i=0;i<24;i+=4)ctx.fillText(String(i).padStart(2,'0'),i*11.5,94);chart.title='Szczyt: '+peak+' podróży/h';const period=scoped.filter(f=>allDay.checked||Number(f.hour)===Number(hour.value));const periodTotal=period.reduce((a,f)=>a+Number(f.n),0);const selected=period.filter(f=>f.n>0&&(manualFocus||f.n>=Math.max(1,Number(min.value)||1)));visible=selected;if(roadMode.checked){void drawRoadFlows(period,periodTotal,version);return;}let sum=0;for(const f of selected){sum+=f.n;L.polyline([f.a,f.b],{renderer:canvas,pane:'demandFlows',color:({work:'#2563eb',school:'#9333ea',kindergarten:'#a855f7',shop:'#d97706',clinic:'#dc2626',hospital:'#be123c',office:'#475569',tourism:'#059669'})[f.kind],weight:Math.min(9,1+Math.sqrt(f.n)/3),opacity:.35,interactive:false}).addTo(layer)}info.textContent=(allDay.checked?'Cała doba':String(hour.value).padStart(2,'0')+':00')+' – '+periodTotal.toLocaleString('pl-PL')+' podróży (na mapie: '+sum.toLocaleString('pl-PL')+'); cała doba: '+flows.reduce((s,f)=>s+f.n,0).toLocaleString('pl-PL');}
 hour.oninput=filter.onchange=min.oninput=allDay.onchange=direction.onchange=draw;
 const center=f=>{const g=f.geometry;if(g.type==='Point')return [g.coordinates[1],g.coordinates[0]];const ring=g.type==='Polygon'?g.coordinates[0]:g.type==='MultiPolygon'?g.coordinates[0][0]:null;if(!ring)return null;let x=0,y=0;for(const p of ring){x+=p[0];y+=p[1]}return [y/ring.length,x/ring.length]};
 const cell=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)];const key=p=>cell(p).join(',');
@@ -2897,8 +2897,60 @@ municipalButton.onclick=async()=>{
  finally{recalcAssigning=false;locks.forEach((i,j)=>i.disabled=old[j]);netProgress.hidden=netProgressText.hidden=true;assignmentAccessCache=null;assignmentGeometryCache=null;if(map.hasLayer(missedLayer))scheduleMissedRoad();}
 };
 
+
+function generatorRankingData(){
+ if(!flows.length)return [];
+ const share=transitShareModel();
+ if(generatorRankCache?.flows===flows&&generatorRankCache.diagnostics===poiDiagnostics&&generatorRankCache.share===share)return generatorRankCache.rows;
+ const rows=generatorRankingModel.aggregate(flows,{diagnostics:poiDiagnostics,share,key});
+ generatorRankCache={flows,diagnostics:poiDiagnostics,share,rows};return rows;
+}
+function generatorRankingSignature(){return JSON.stringify([modeShare.value,dynamicShare.checked,travellerWeights(),travellerComposition(),generatorOverrides])}
+function generatorMapPopup(row,kind='all'){
+ if(!row.p)return;map.setView(row.p,17);
+ const box=document.createElement('div'),title=document.createElement('strong'),text=document.createElement('p'),show=document.createElement('button');
+ title.textContent=row.name;text.textContent='Podróże/dobę: '+row.raw.toLocaleString('pl-PL',{maximumFractionDigits:1})+' · potencjał KZ: '+row.potential.toLocaleString('pl-PL',{maximumFractionDigits:1});
+ box.append(title,text);show.type='button';show.textContent='Pokaż potoki generatora';show.onclick=()=>{manualFocus=key(row.p);manualPoiFocus=new Set(row.ids);clearManualFocus.hidden=false;bounds=null;outline.clearLayers();allDay.checked=true;filter.value=kind==='all'?'all':kind;map.closePopup();draw()};box.append(show);
+ if(/^(node|way|relation)\/\d+$/.test(row.id)){const a=document.createElement('a');a.href='https://www.openstreetmap.org/'+row.id;a.target='_blank';a.rel='noopener noreferrer';a.textContent='Obiekt w OpenStreetMap';a.style.display='block';box.append(a)}
+ L.popup().setLatLng(row.p).setContent(box).openOn(map);
+}
+function makeGeneratorRanking(){
+ const box=sidebarBox('Największe generatory ruchu'),metric=document.createElement('select'),kind=document.createElement('select'),search=document.createElement('input'),note=document.createElement('p'),rows=document.createElement('div'),more=document.createElement('button'),showAll=document.createElement('button');
+ const makeSelect=(select,items,label)=>{select.setAttribute('aria-label',label);select.style.cssText='width:100%;margin:4px 0';for(const [v,t] of items){const o=document.createElement('option');o.value=v;o.textContent=t;select.append(o)}};
+ makeSelect(metric,[['potential','Według potencjału KZ'],['raw','Według wszystkich podróży']],'Sortowanie generatorów');
+ makeSelect(kind,[['all','Wszystkie cele'],...Object.entries(generatorRankingModel.LABELS)],'Cel podróży');
+ search.type='search';search.placeholder='Szukaj generatora';search.style.cssText='width:100%;box-sizing:border-box';note.style.cssText='font-size:11px;color:#64748b';more.type='button';more.textContent='Pokaż więcej';more.hidden=true;
+ showAll.type='button';showAll.textContent='Pokaż wszystkie';showAll.hidden=true;box.append(metric,kind,search,note,rows,more,showAll);
+ const v={box,metric,kind,search,note,rows,more,showAll,limit:50,data:[],source:null,diagnostics:null,signature:null,version:0};
+ function format(n){return Math.round(n).toLocaleString('pl-PL')}
+ v.render=()=>{
+  const ranked=generatorRankingModel.rank(v.data,{kind:kind.value,metric:metric.value,query:search.value});
+  rows.replaceChildren();if(!ranked.length){note.textContent=flows.length?'Brak generatorów spełniających filtry.':'Brak potoków – najpierw wygeneruj podróże.';more.hidden=showAll.hidden=true;return}
+  note.textContent='Doba · KZ = potencjał przed wyborem dojścia i przypisaniem do linii · '+Math.min(v.limit,ranked.length)+' / '+ranked.length+' obiektów';
+  for(const [i,r] of ranked.slice(0,v.limit).entries()){
+   const item=document.createElement('div'),name=document.createElement(r.p?'button':'span'),line=document.createElement('div'),caption=document.createElement('small');
+   item.style.cssText='padding:6px 0;border-bottom:1px solid #8883';
+   name.textContent=(i+1)+'. '+r.name;name.style.cssText='display:block;width:100%;text-align:left;overflow-wrap:anywhere;font-weight:600';
+   if(r.p){name.type='button';name.title='Pokaż generator na mapie';name.style.cssText+=';background:none;border:0;padding:0;color:#2563eb;text-decoration:underline;cursor:pointer';name.onclick=()=>generatorMapPopup(r,kind.value)}
+   line.textContent='KZ: '+format(r.potential)+' · wszystkie: '+format(r.raw);line.style.cssText='font-variant-numeric:tabular-nums;font-size:12px';
+   caption.textContent=r.kinds.map(k=>generatorRankingModel.LABELS[k.kind]||k.kind).join(', ')+(r.p?'':' · brak lokalizacji');caption.style.color='#64748b';
+   item.append(name,line,caption);rows.append(item);
+  }
+  more.hidden=showAll.hidden=ranked.length<=v.limit;
+ };
+ const filterChanged=()=>{v.limit=50;v.render()};metric.onchange=kind.onchange=search.oninput=filterChanged;more.onclick=()=>{v.limit+=50;v.render()};showAll.onclick=()=>{v.limit=Infinity;v.render()};box.addEventListener('toggle',()=>{if(box.open)refreshGeneratorRanking()});
+ return v;
+}
+function refreshGeneratorRanking(){
+ const v=generatorRankingView;if(!v?.box.open)return;
+ const signature=generatorRankingSignature();if(v.source===flows&&v.diagnostics===poiDiagnostics&&v.signature===signature)return;
+ v.source=flows;v.diagnostics=poiDiagnostics;v.signature=signature;const version=++v.version;v.note.textContent='Obliczanie rankingu generatorów…';v.rows.replaceChildren();v.more.hidden=v.showAll.hidden=true;
+ setTimeout(()=>{if(version!==v.version)return;try{v.data=generatorRankingData();v.render()}catch(e){v.note.textContent='Błąd rankingu generatorów: '+e.message;v.source=null;console.error(e)}},0);
+}
+
 const statsSection=sidebarSection('Statystyki'),statsBox=sidebarBox('Wyniki i filtry potoków');
-statsBox.append(hour,info,filter,ml,al,direction,area,clear,chart,rl,reportButton,municipalButton,municipalOpen,fleetSummary,gapInfo);statsSection.append(statsBox);
+statsBox.append(hour,info,filter,ml,al,direction,area,clear,chart,rl,reportButton,municipalButton,municipalOpen,fleetSummary,gapInfo);generatorRankingView=makeGeneratorRanking();statsSection.append(statsBox,generatorRankingView.box);
+for(const i of [modeShare,dynamicShare,...Object.values(travellerControls),...Object.values(compositionControls)])i.addEventListener('change',refreshGeneratorRanking);
 const ioSection=sidebarSection('Import / Eksport'),ioBox=sidebarBox('Pliki i zapis projektu');ioBox.append(csv,exportDemand,exportSvg,exportBook,exportFacebook,exportMissed,projectExport,projectImport,publishNetwork,syncStatus,retrySave,backupSave,savedStatus);ioSection.append(ioBox);
 const linesSection=sidebarSection('Linie');linesSection.append(newLine,filterBox,listDetails,stopFilterLabel,stopCountLabel,bulkRemove);
 const simHeading=panel.querySelector('h2');simHeading.textContent='Symulacja podróży';for(const i of [modeShare,dynamicShare]){const next=i.nextElementSibling;if(next?.tagName==='SPAN'){const l=document.createElement('label');l.append(next.textContent.trim()+' ',i);next.remove();travellersBox.prepend(l)}}simBox.append(travellersBox);panel.append(simBox,preschoolStatus,officeStatus,run);run.textContent='Generuj potoki';

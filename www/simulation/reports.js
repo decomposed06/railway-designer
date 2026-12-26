@@ -1,7 +1,7 @@
 /* Reporting module. The simulator lives in an async IIFE, so dependencies
    are injected explicitly rather than assumed to be global. Mutable network
    state is obtained through getters at the time the report is opened. */
-function createSimulationReports({matomiStatus=()=>null,currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,kindergartenReport=()=>[],railReport=()=>[],gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key,map,L,getLines,getReports,getOccupancy,cycleKm,getMissedSnapshot}){
+function createSimulationReports({matomiStatus=()=>null,currentDirections,lineStops,stopKey,networkReport,removalCandidates,settlementPopulationReport,workplaceCoverageReport,kindergartenReport=()=>[],railReport=()=>[],gapInfo,fleetTypes,fleetCount,lineDiagnostics,stopRelation,key,map,L,getLines,getReports,getOccupancy,cycleKm,getMissedSnapshot,getGeneratorRanking=()=>[]}){
 
 const rptLabels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',rail:'Kolej – dojazdy',tourism:'Turystyka i kultura'};
 const rptColors=['#2563eb','#0f766e','#c2410c','#7c3aed','#be123c','#475569'];
@@ -229,6 +229,11 @@ function openNetworkReport(){
  const metrics=[['Linie','lines'],['Przystanki','stops'],['Długość tras (km)','km'],['Wsiadania','boarding'],['Tabor','buses'],['Linie bez pasażerów','zero'],['Linie przeciążone','overloaded']];
  rptSimple(overview,['Wskaźnik','Poprzednio','Teraz','Zmiana'],metrics.map(([label,k])=>[label,rptNum(old?.totals?.[k]),rptNum(current.totals[k]),rptDeltaText(current.totals[k],old?.totals?.[k])]));
  overview.append(rptEl('p',current.assignment||'Brak aktualnego zapisanego wyniku przypisania podróży. Przelicz sieć, aby odświeżyć potoki.'),rptEl('p',gapInfo.textContent,'rpt-muted'),rptEl('p','Wsiadania obejmują przesiadki. Liczba przystanków uwzględnia rzeczywiste lokalizacje obu kierunków; starsze raporty mogły liczyć tylko kierunek A → B.','rpt-muted'));
+ const generatorSection=win.section('Największe generatory ruchu'),generatorNote=rptEl('p','Wczytywanie rankingu…','rpt-muted');
+ generatorSection.append(generatorNote);
+ let generatorRanking=[];
+ const generatorTable=rptTable(generatorSection,[C('Generator',r=>r.name,r=>r.p?rptPoint(win,r.p,r.name,'Podróże/dobę: '+rptNum(r.raw)+' · potencjał KZ: '+rptNum(r.potential)):r.name),C('Cele podróży',r=>r.kinds.map(k=>rptLabels[k.kind]||k.kind).join(', ')),C('Podróże / dobę',r=>r.raw),C('Potencjał KZ / dobę',r=>r.potential)],[],{sort:3,desc:true,pageSize:20,search:'Nazwa generatora'});
+ setTimeout(()=>{try{const all=generatorRankingModel.rank(getGeneratorRanking());generatorRanking=all.slice(0,20);generatorTable.setRows(generatorRanking);generatorNote.textContent=all.length?'Największe '+generatorRanking.length+' z '+all.length+' obiektów według potencjału KZ przed wyborem dojścia i przypisaniem do linii. Pełny ranking: Statystyki → Największe generatory ruchu. Dane bieżącego modelu popytu.':'Brak potoków przypisanych do generatorów.'}catch(e){generatorNote.textContent='Błąd rankingu generatorów: '+e.message;console.error(e)}},0);
  if(dated&&current.demandAudit){
   const cur=current.demandAudit,prev=old?.demandAudit,sec=win.section('Kontrola popytu – niezależnie od sieci');
   const same=prev?.weightedId===cur.weightedId,sameRaw=prev?.rawId===cur.rawId;
@@ -252,9 +257,9 @@ function openNetworkReport(){
   const labels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',rail:'Kolej – dojazdy',tourism:'Turystyka'};
   for(const [title,field,keyFn,labelFn] of [['Cele podróży','purposes',v=>v.kind,v=>labels[v.kind]||v.kind],['Szpitale – konkretne obiekty','hospitals',v=>v.id,v=>v.name||v.id]]){
    const before=new Map((prev?.[field]||[]).map(v=>[keyFn(v),v])),now=new Map((cur[field]||[]).map(v=>[keyFn(v),v]));
-   const list=[...new Set([...before.keys(),...now.keys()])].map(k=>{const x=before.get(k),y=now.get(k),oldN=prev?(x?.potential||0):null,newN=y?.potential||0;return {label:labelFn(y||x),oldN,newN,delta:prev?newN-oldN:null}});
+   const list=[...new Set([...before.keys(),...now.keys()])].map(k=>{const x=before.get(k),y=now.get(k),oldN=prev?(x?.potential||0):null,newN=y?.potential||0;return {label:labelFn(y||x),p:field==='hospitals'?(y||x).position:null,oldN,newN,delta:prev?newN-oldN:null}});
    if(!list.length)continue;
-   sec.append(rptEl('h3',title));rptTable(sec,[C('Cel / obiekt',v=>v.label),C('KZ poprzednio',v=>v.oldN),C('KZ teraz',v=>v.newN),C('Zmiana KZ',v=>v.delta,v=>signed(v.delta))],list,{sort:3,desc:true,search:'Nazwa',searchBy:v=>[v.label]});
+   sec.append(rptEl('h3',title));rptTable(sec,[C('Cel / obiekt',v=>v.label,v=>v.p?rptPoint(win,v.p,v.label):v.label),C('KZ poprzednio',v=>v.oldN),C('KZ teraz',v=>v.newN),C('Zmiana KZ',v=>v.delta,v=>signed(v.delta))],list,{sort:3,desc:true,search:'Nazwa',searchBy:v=>[v.label]});
   }
  }
  if(['joint-leg-milp-v1','fixed-demand-milp-v2','fixed-demand-periods-v1','fixed-demand-scheduled-v2'].includes(current.optimizer?.method)){
@@ -339,7 +344,7 @@ function openNetworkReport(){
  const railSection=win.section('Stacje kolejowe – dojazdy'),railStations=railReport();
  railSection.append(rptEl('p',railStations.length?'Wymiana dobowa UTK to wsiadania i wysiadania. Udział podróży zewnętrznych jest założeniem. Wszystkie te podróże uczestniczą w wyborze pieszo/autobusem. Udział autobusu to wynik ostatniego przypisania, a piesze obejmują również lokalne podróże w jednej komórce. Przy MILP ze stałym popytem wybór dotyczy taktu bazowego, nie końcowego rozkładu.':'Brak danych kolejowych – wygeneruj podróże po imporcie lub uzupełnieniu wymiany.','rpt-muted'));
  rptTable(railSection,[C('Stacja',r=>r.name,r=>rptPoint(win,r.p,r.name)),C('Rok',r=>r.year),C('Źródło',r=>r.source),C('Wymiana / dobę',r=>r.daily),C('Podróże zewn.',r=>r.external),C('Przypisano do rejonów',r=>r.assigned),C('Brak rejonu',r=>r.unassigned),C('Pieszo',r=>r.walked),C('Autobusem',r=>r.bus),C('Brak obsługi',r=>r.unserved),C('Udział autobusu (%)',r=>r.share),C('Podstawa wyboru',r=>r.basis)],railStations,{sort:7,desc:true,search:'Nazwa stacji',searchBy:r=>[r.name]});
- win.actions.prepend(rptButton('Eksport JSON',()=>rptDownload('raport-sieci.json',JSON.stringify({current,previous:old,workplaceCoverage,preschools,railStations,removal,settlementPopulation,decisionReport})),'rpt-secondary'));
+ win.actions.prepend(rptButton('Eksport JSON',()=>rptDownload('raport-sieci.json',JSON.stringify({current,previous:old,workplaceCoverage,preschools,railStations,removal,settlementPopulation,decisionReport,generatorRanking})),'rpt-secondary'));
 }
 function showReportLine(line,parent=null){
  const d=line.diag||lineDiagnostics.get(line);if(!d||!Array.isArray(d.hours)||!Array.isArray(d.od)||!Array.isArray(d.jobs)){alert('Przelicz zapotrzebowanie całej sieci, aby uzyskać analizę tej linii.');return}
