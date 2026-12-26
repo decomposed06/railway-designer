@@ -1,0 +1,18 @@
+const assert=require('node:assert/strict');
+const model=require('../www/simulation/building-demand.js');
+const key=p=>p[0]+','+p[1],a=[1,1],b=[2,2],c=[3,3];
+const flows=[{a,b,n:20,kind:'work',poiId:'factory'},{a:b,b:a,n:10,kind:'work',poiId:'factory'},{a,b:c,n:12,kind:'school',poiId:'school'},{a:c,b:a,n:.4,kind:'shop',poiId:'shop'},{a:b,b:c,n:100,kind:'rail',poiId:'station'}];
+const ids=model.generatorIds('building', {factory:{aliases:['building'],position:b}});
+assert.deepEqual([...ids],['building','factory']);
+const stats=model.summarize(flows,{cell:key(a),ids,key,share:f=>.2,diagnostics:{factory:{position:b}}});
+assert.equal(stats.localTrips,42.4);
+assert.deepEqual(stats.local.get('work'),{in:10,out:20,kzIn:2,kzOut:4});
+assert.equal(stats.local.get('shop').in,.4);
+assert.equal(stats.generatorTrips,30);
+assert.deepEqual(stats.generator.get('work'),{in:20,out:10,kzIn:4,kzOut:2});
+assert.equal(stats.generator.has('school'),false);
+assert.equal(stats.local.has('rail'),false);
+assert.equal(model.matches(flows[2],{ids},key),false);
+assert.equal(model.matches(flows[2],{cell:key(a)},key),true);
+assert.equal(model.matches(flows[4],{cell:key(a)},key),false);
+console.log('Building demand: OK');
