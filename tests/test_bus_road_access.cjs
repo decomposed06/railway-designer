@@ -3,10 +3,11 @@ const source=fs.readFileSync('www/simulation/demand.js','utf8');
 const start=source.indexOf('function busRoadFactor(');
 const end=source.indexOf('\n}',source.indexOf('return {assign,route,preferredPoints,',start))+2;
 assert(start>=0&&end>start,'Extract production road graph');
-const ctx=vm.createContext({networkPerformance:require('../www/simulation/network-performance.js')});
+const ctx=vm.createContext({networkPerformance:require('../www/simulation/network-performance.js'),networkStopModel:require('../www/simulation/network-stops.js')});
 vm.runInContext(`
 const cell=p=>[Math.floor(p[0]*1110),Math.floor(p[1]*700)];
 const key=p=>cell(p).join(',');
+const stopKey=p=>p.map(x=>x.toFixed(5)).join(',');
 function dist(a,b){return Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70)}
 ${source.slice(start,end)}
 `,ctx);
