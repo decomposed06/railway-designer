@@ -2912,7 +2912,7 @@ function generatorMapPopup(row,kind='all'){
  title.textContent=row.name;text.textContent='Podróże/dobę: '+row.raw.toLocaleString('pl-PL',{maximumFractionDigits:1})+' · potencjał KZ: '+row.potential.toLocaleString('pl-PL',{maximumFractionDigits:1});
  box.append(title,text);show.type='button';show.textContent='Pokaż potoki generatora';show.onclick=()=>{manualFocus=key(row.p);manualPoiFocus=new Set(row.ids);clearManualFocus.hidden=false;bounds=null;outline.clearLayers();allDay.checked=true;filter.value=kind==='all'?'all':kind;map.closePopup();draw()};box.append(show);
  if(/^(node|way|relation)\/\d+$/.test(row.id)){const a=document.createElement('a');a.href='https://www.openstreetmap.org/'+row.id;a.target='_blank';a.rel='noopener noreferrer';a.textContent='Obiekt w OpenStreetMap';a.style.display='block';box.append(a)}
- L.popup().setLatLng(row.p).setContent(box).openOn(map);
+ if(!globalThis.window?.designerOpenObjectById?.(row.id,row.p,box))L.popup().setLatLng(row.p).setContent(box).openOn(map);
 }
 function makeGeneratorRanking(){
  const box=sidebarBox('Największe generatory ruchu'),metric=document.createElement('select'),kind=document.createElement('select'),search=document.createElement('input'),note=document.createElement('p'),rows=document.createElement('div'),more=document.createElement('button'),showAll=document.createElement('button');
