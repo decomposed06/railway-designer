@@ -44,7 +44,7 @@ const fetch=async (url,options={})=>{let data;
  return {ok:true,json:async()=>data};
 };
 const window={designerPoiStats:f=>{const el=new Element('p');el.textContent='Potoki generatora '+f.id;return el},designerBuildingStats:()=>{const p=new Element('p');p.textContent='Potoki testowe';return p},designerWorkDemandChanged:()=>invalidated++};
-const context={document,window,L,fetch,URL,URLSearchParams,location:{origin:'https://test',search:''},buildingDemandModel:model,kindergartenDemandModel:{isKindergarten:()=>false},workDemandModel:{parseConfig:(shifts,counts,share)=>({shifts:shifts.split(', ').map(s=>s.trim()),shiftWorkers:null,transitShare:share===''?null:Number(share)})},publicOfficeModel:{territories:()=>({available:false}),targets:features=>features.filter(f=>f.id==='node/5').map(f=>({f,id:f.id,aliases:[]}))},console,requestAnimationFrame:fn=>fn(),setTimeout,clearTimeout};
+const context={document,window,L,fetch,URL,URLSearchParams,location:{origin:'https://test',search:''},buildingDemandModel:model,retailDemandModel:require('../www/simulation/retail-demand.js'),kindergartenDemandModel:{isKindergarten:()=>false},workDemandModel:{parseConfig:(shifts,counts,share)=>({shifts:shifts.split(', ').map(s=>s.trim()),shiftWorkers:null,transitShare:share===''?null:Number(share)})},publicOfficeModel:{territories:()=>({available:false}),targets:features=>features.filter(f=>f.id==='node/5').map(f=>({f,id:f.id,aliases:[]}))},console,requestAnimationFrame:fn=>fn(),setTimeout,clearTimeout};
 vm.runInNewContext(inline,context);
 const tick=()=>new Promise(r=>setTimeout(r,10));
 const allElements=(el)=>[el,...el.children.filter(c=>c instanceof Element).flatMap(allElements)];

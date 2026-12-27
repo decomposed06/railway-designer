@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const building=require('../www/simulation/building-demand.js');
+const building=require('../www/simulation/building-demand.js'),retailDemandModel=require('../www/simulation/retail-demand.js');
 const cx=vm.createContext({});vm.runInContext(fs.readFileSync('www/simulation/office-pois.js','utf8')+';globalThis.office=publicOfficeModel;',cx);
 const model=cx.office,source=fs.readFileSync('www/simulation/demand.js','utf8');
 const a=[50.8,16.3],b=[50.8,16.31],c=[50.8,16.32],d=[50.8,16.33],near=[50.8001,16.3101];
@@ -20,7 +20,7 @@ const start=source.indexOf('const officeConfig=publicOfficeModel.normalizeOverri
 assert(start>=0&&end>start);
 async function generate(officeOverrides){
  const diagnostics={},records=[],cfg={office:5,officeDistance:8};
- const context=vm.createContext({publicOfficeModel:model,officeOverrides,targets:{office:targets.map(t=>({...t,service:{}}))},cfg,homes,officeTerritories:territories,dist:distance,round:Math.round,random:()=>.1,stage:async()=>{},diag:t=>diagnostics[t.id]??={},add:(a,b,n,kind,hour,poiId,assignment)=>records.push({a,b,n,kind,hour,poiId,assignment})});
+ const context=vm.createContext({publicOfficeModel:model,retailDemandModel,officeOverrides,targets:{shop:[],office:targets.map(t=>({...t,service:{}}))},cfg,homes,officeTerritories:territories,dist:distance,round:Math.round,random:()=>.1,stage:async()=>{},diag:t=>diagnostics[t.id]??={},add:(a,b,n,kind,hour,poiId,assignment)=>records.push({a,b,n,kind,hour,poiId,assignment})});
  await vm.runInContext('(async()=>{'+source.slice(start,end)+';globalThis.missing=unassignedOffice})()',context);
  const visits=id=>records.filter(r=>r.poiId===id).reduce((n,r)=>n+r.n,0)/2;
  return {records,diagnostics,visits,missing:context.missing};
@@ -46,7 +46,7 @@ const all=e=>[e,...e.children.filter(v=>v instanceof Element).flatMap(all)];
  {a,b:near,n:1469,kind:'office',poiId:'node/44'},{a,b:near,n:4,kind:'hospital',poiId:'node/55'}
  ];
  const diagnostics={'way/1':{position:b},'node/44':{position:near},'node/55':{position:near}};
- const ctx=vm.createContext({window:{designerOfficeTarget:()=>targets[0]},document:{createElement:t=>new Element(t)},buildingDemandModel:building,publicOfficeModel:model,officeAdminModel:{service:()=>({}),describe:()=>'Obszar województwa'},officeOverrides:{},poiDiagnostics:diagnostics,flows,poiCalculatedAt:null,center:model.center,key,transitShareModel:()=>()=>.2,residentialHubs:[],preschoolStats:()=>{},canEdit:true,stateLoaded:{settings:true},demandGenerating:false,generate:{disabled:false},recalcFreq:{disabled:false},settingsQueue:Promise.resolve(),settingsPayload:()=>({controls:{test:1}}),writeState:async(kind,payload)=>{ctx.saved=payload},officeStatus:{},manualFocus:null,manualPoiFocus:null,clearManualFocus:{},bounds:{},outline:{clearLayers(){}},filter:{value:'hospital'},allDay:{checked:false},direction:{value:'to'},map:{closePopup(){}},draw:()=>{ctx.drawn=true}});
+ const ctx=vm.createContext({window:{designerOfficeTarget:()=>targets[0]},document:{createElement:t=>new Element(t)},buildingDemandModel:building,publicOfficeModel:model,retailDemandModel,officeAdminModel:{service:()=>({}),describe:()=>'Obszar województwa'},officeOverrides:{},poiDiagnostics:diagnostics,flows,poiCalculatedAt:null,center:model.center,key,transitShareModel:()=>()=>.2,residentialHubs:[],preschoolStats:()=>{},canEdit:true,stateLoaded:{settings:true},demandGenerating:false,generate:{disabled:false},recalcFreq:{disabled:false},settingsQueue:Promise.resolve(),settingsPayload:()=>({controls:{test:1}}),writeState:async(kind,payload)=>{ctx.saved=payload},officeStatus:{},manualFocus:null,manualPoiFocus:null,clearManualFocus:{},bounds:{},outline:{clearLayers(){}},filter:{value:'hospital'},allDay:{checked:false},direction:{value:'to'},map:{closePopup(){}},draw:()=>{ctx.drawn=true}});
  const uiStart=source.indexOf('function focusObjectFlows('),uiEnd=source.indexOf('function renderManual(items)',uiStart);
  vm.runInContext(source.slice(uiStart,uiEnd),ctx);
  const els=all(ctx.window.designerPoiStats(office)),texts=els.map(e=>e.textContent);
