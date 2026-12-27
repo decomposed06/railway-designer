@@ -65,7 +65,7 @@ const noRoute=()=>null;
 // The actual UI handler is tested in isolation using a stubbed persistence layer.
 const js=fs.readFileSync('www/simulation/demand.js','utf8');
 const html=fs.readFileSync('www/simulation/index.html','utf8');
-assert(html.indexOf('line-merge.js?v=1')<html.indexOf('demand.js?v=walk-worker-29'));
+assert(html.indexOf('line-merge.js?v=1')<html.indexOf('demand.js?v=stop-merge-50m'));
 assert(js.includes("mergeLink.textContent='Połącz z linią'"));
 assert(!js.includes("addStopLink.textContent='Dodaj przystanek'"));
 assert(js.includes('const select=async p=>{if(lineMergeState){await chooseLineMerge(line);return}'));

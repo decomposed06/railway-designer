@@ -3,6 +3,7 @@
    graph vertices. Stop placement is separate from route geometry. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.networkStopModel=api})(typeof globalThis==='object'?globalThis:this,function(){
  'use strict';
+ const MERGE_RADIUS_KM=.05;
  const key=p=>p.map(x=>Number(x).toFixed(7)).join(','),stopKey=p=>p.map(x=>Number(x).toFixed(5)).join(',');
  const xy=p=>[p[0]*111,p[1]*70],distance=(a,b)=>Math.hypot((a[0]-b[0])*111,(a[1]-b[1])*70);
  const edgeKey=(a,b)=>{const x=key(a),y=key(b);return x<y?x+'|'+y:y+'|'+x};
@@ -106,6 +107,70 @@
  function neighbors(path,i){return [path[i-1],path[i+1]].filter(Boolean).map(stopKey)}
  function realAt(path,i,catalogue){const v=catalogue?.get(stopKey(path[i]));return v&&neighbors(path,i).some(k=>v.neighbors.has(k))?v:null}
  function realIndices(path,catalogue){const out=[];for(let i=0;i<path.length;i++)if(realAt(path,i,catalogue))out.push(i);return out}
+ // A terminal is a path endpoint, not an ordinary stop index. Merge automatic
+ // terminals only by trimming existing road geometry (never by moving a point
+ // off the road). A bidirectional line must retain a valid matching endpoint
+ // in both saved directions. Manual routes and circular services are fixed.
+ function mergeNearbyTerminals(groups,catalogue=new Map(),{keep=new Set(),dist=distance,accessCells=null}={}){
+  const radius=MERGE_RADIUS_KM,epsilon=1e-8,cuts=new Map(),candidates=new Map(),endpointKeys=new Set();
+  for(const group of groups){
+   const entries=group.entries;
+   if(!entries.length||group.circular||entries.some(e=>e.path.length<2||stopKey(e.path[0])===stopKey(e.path.at(-1))))continue;
+   for(const e of entries)cuts.set(e,{start:0,end:e.path.length-1});
+   for(const side of ['start','end']){
+    const refs=[{e:entries[0],side}];if(entries.length===2)refs.push({e:entries[1],side:side==='start'?'end':'start'});
+    const fixed=entries.some(e=>e.locked),ends=refs.map(({e,side})=>e.path[side==='start'?0:e.path.length-1]),descriptor={refs,fixed,ends,options:new Map(),used:false};
+    const options=refs.map(({e,side},r)=>{
+     const path=e.path,n=path.length,last=side==='start'?0:n-1,step=side==='start'?1:-1,points=new Map(),selected=new Set(e.stops),protectedCells=keep.has(stopKey(ends[r]))&&accessCells?[...accessCells(ends[r])]:null;let length=0;
+     for(let i=last;i>=0&&i<n;i+=step){
+      if(i!==last)length+=dist(path[i-step],path[i]);if(length>radius+epsilon||i+step<0||i+step>=n)break;
+      const k=stopKey(path[i]);
+      // Do not change hand-edited termini or drop an intermediate stop.
+      if((!fixed||i===last)&&(!e.excluded?.has(k)||i===last)&&(!protectedCells||i===last||(()=>{const covered=new Set(accessCells(path[i]));return protectedCells.every(id=>covered.has(id))})()))points.set(k,{i,neighbor:stopKey(path[i+step]),length});
+      if(fixed||i!==last&&selected.has(i))break;
+     }
+     return points;
+    });
+    for(const [k,v] of options[0]){
+     if(!options.every(o=>o.has(k)))continue;
+     const positions=options.map(o=>o.get(k)),neighbors=new Set(positions.map(o=>o.neighbor));
+     const option={descriptor,k,positions,neighbors,move:positions.reduce((n,x)=>n+x.length,0)};
+     descriptor.options.set(k,option);if(!candidates.has(k))candidates.set(k,[]);candidates.get(k).push(option);
+     if(!option.move)endpointKeys.add(k);
+    }
+   }
+  }
+  // Existing OSM stop first, then the choice serving the most termini and
+  // requiring the least trimming. An existing terminal is required, so an
+  // ordinary OSM platform does not become an unverified turning point.
+  const possible=[];
+  for(const [k,options] of candidates){
+   if(options.length<2||!endpointKeys.has(k))continue;
+   const byRoad=new Map();
+   for(const o of options)for(const edge of o.neighbors){if(!byRoad.has(edge))byRoad.set(edge,[]);byRoad.get(edge).push(o)}
+   for(const opts of byRoad.values())if(opts.length>=2&&opts.some(o=>o.move>epsilon))possible.push({k,opts,real:catalogue.has(k),move:opts.reduce((n,o)=>n+o.move,0)});
+  }
+  possible.sort((a,b)=>Number(b.real)-Number(a.real)||b.opts.length-a.opts.length||a.move-b.move||a.k.localeCompare(b.k));
+  let merged=0;
+  for(const {k,opts} of possible){
+   const eligible=opts.filter(o=>!o.descriptor.used&&o.descriptor.refs.every(({e,side},j)=>{const c=cuts.get(e),i=o.positions[j].i;return side==='start'?i<c.end:i>c.start}));
+   if(eligible.length<2||!eligible.some(o=>o.move<=epsilon)||!eligible.some(o=>o.move>epsilon))continue;
+   // Do not collapse the two endpoints of a short route into one point.
+   const seen=new Set(),safe=[];
+   for(const o of eligible){if(o.descriptor.refs.some(({e})=>seen.has(e)))continue;safe.push(o);for(const {e} of o.descriptor.refs)seen.add(e)}
+   if(safe.length<2||!safe.some(o=>o.move<=epsilon))continue;
+   for(const o of safe){
+    o.descriptor.used=true;if(o.move>epsilon)merged++;
+    for(const [j,{e,side}] of o.descriptor.refs.entries()){const c=cuts.get(e);c[side]=o.positions[j].i;if(keep.has(stopKey(o.descriptor.ends[j])))keep.add(k)}
+   }
+  }
+  const replacements=new Map();
+  for(const [e,{start,end}] of cuts)if(start>0||end<e.path.length-1){
+   const path=e.path.slice(start,end+1),stops=[...new Set([0,...e.stops.filter(i=>i>=start&&i<=end).map(i=>i-start),path.length-1])].sort((a,b)=>a-b);
+   replacements.set(e,{...e,path,stops});
+  }
+  return {replacements,merged};
+ }
  // Entries represent actual individual directions. A coordinate alone is
  // insufficient: a bus must share an adjacent road edge, not merely cross
  // the other route at an intersection. Manual directions/exclusions survive.
@@ -167,7 +232,7 @@
    // Near-identical platform/stop_position pairs on the same road should
    // not both become stops. Distinct carriageways are not merged.
    const duplicate=refs.length&&refs.every(r=>[...realChosen[r.j]].some(([i,n])=>{
-    const d=Math.abs(km[r.j][r.i]-km[r.j][i]);return d<=.035+1e-8||(name&&name===n&&d<=.10+1e-8);
+    const d=Math.abs(km[r.j][r.i]-km[r.j][i]);return d<=MERGE_RADIUS_KM+1e-8||(name&&name===n&&d<=.10+1e-8);
    }));
    if(duplicate&&!c.pinned.length){duplicateOSM++;continue}
    add(refs,c);for(const r of refs)realChosen[r.j].set(r.i,name);
@@ -187,11 +252,37 @@
   // seed-replacement guarantee; with demand data never add an unnecessary
   // nearby synthetic stop. The uncovered line/cell pairs are diagnostic.
   if(!accessCells)for(const {c} of ordered)if(gain(c))add(c.refs,c);
+  // The earlier spacing pass is coverage-driven. Also coalesce selected
+  // stops within 50 m on a common road, without touching pinned/manual stops
+  // or sacrificing access. A selected OSM or mandatory vertex is preferred.
+  const selected=new Map();
+  for(const [j,e] of entries.entries())for(const i of chosen[j]){const k=stopKey(e.path[i]);if(!selected.has(k))selected.set(k,[]);selected.get(k).push({j,i})}
+  const picked=[...selected].map(([k,refs])=>({k,refs,p:entries[refs[0].j].path[refs[0].i],priority:(candidates.get(k)?.pinned.length?2:0)+(catalogue.has(k)?1:0)})).sort((a,b)=>b.priority-a.priority||b.refs.length-a.refs.length||a.k.localeCompare(b.k)),bins=new Map();
+  const active=new Set(picked.map(v=>v.k));let nearbyMerged=0;
+  for(const target of picked){
+   if(!active.has(target.k))continue;
+   const c=candidates.get(target.k),[x,y]=bucket(target.p,MERGE_RADIUS_KM);
+   // All earlier representative stops are in the spatial index.
+   const nearby=[];
+   for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(const anchor of bins.get((x+dx)+','+(y+dy))||[])if(dist(anchor.p,target.p)<=MERGE_RADIUS_KM+1e-8)nearby.push(anchor);
+   nearby.sort((a,b)=>b.priority-a.priority||dist(a.p,target.p)-dist(b.p,target.p));
+   if(!c.pinned.length){
+    for(const anchor of nearby){
+     const replacement=candidates.get(anchor.k),moves=[];
+     for(const r of target.refs){const ref=replacement.refs.find(q=>q.j===r.j&&Math.abs(km[q.j][q.i]-km[r.j][r.i])<=MERGE_RADIUS_KM+1e-8);if(ref)moves.push({r,ref})}
+     if(moves.length!==target.refs.length)continue;
+     if(accessCells){const covered=new Set(cells(replacement));if(cells(c).some(k=>!covered.has(k)))continue}
+     for(const {r,ref} of moves){chosen[r.j].delete(r.i);chosen[ref.j].add(ref.i)}
+     active.delete(target.k);nearbyMerged++;break;
+    }
+   }
+   if(active.has(target.k)){const k=x+','+y;if(!bins.has(k))bins.set(k,[]);bins.get(k).push(target)}
+  }
   const uncoveredAccess=accessCells?pending.reduce((n,a)=>n+a.size,0):null;
   const result=chosen.map(s=>[...s].sort((a,b)=>a-b));let added=0,removed=0;
   entries.forEach((e,j)=>{const old=new Set(e.stops),next=new Set(result[j]);for(const i of next)if(!old.has(i))added++;for(const i of old)if(!next.has(i))removed++});
   const before=new Set(entries.flatMap(e=>e.stops.map(i=>stopKey(e.path[i])))),after=new Set(entries.flatMap((e,j)=>result[j].map(i=>stopKey(e.path[i]))));
-  return {stops:result,before:before.size,after:after.size,added,removed,existing:[...after].filter(k=>catalogue.has(k)).length,duplicateOSM,uncoveredAccess};
+  return {stops:result,before:before.size,after:after.size,added,removed,existing:[...after].filter(k=>catalogue.has(k)).length,duplicateOSM,nearbyMerged,uncoveredAccess};
  }
- return {prepare,unify,realIndices,busStop,stopKey,distance,edgeKey};
+ return {MERGE_RADIUS_KM,prepare,unify,mergeNearbyTerminals,realIndices,busStop,stopKey,distance,edgeKey};
 });
