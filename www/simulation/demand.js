@@ -308,7 +308,7 @@ function elevationSampler(grid){
 }
 function effectiveWalkDistance(d,a,b){return Number.isFinite(a)&&Number.isFinite(b)?d+Math.abs(a-b)*.006:d}
 let walkingElevationPromise,walkingElevationVersion=null;
-function loadWalkingElevation(){return walkingElevationPromise??=fetch('/api/walking-elevation.php',{cache:'no-cache'}).then(async r=>{if(r.status===404)return null;if(!r.ok)throw Error('NMT HTTP '+r.status);const grid=await r.json();walkingElevationVersion=grid.version||null;return grid}).catch(e=>{console.warn('NMT sieci pieszej:',e);return null})}
+function loadWalkingElevation(){return walkingElevationPromise??=fetch('/api/walking-elevation.php',{cache:'no-cache'}).then(async r=>{if(r.status===404)return null;if(!r.ok)throw Error('NMT HTTP '+r.status);const {data,...grid}=await r.json();walkingElevationVersion=grid.version||null;const binary=atob(data),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return {...grid,values:new Float32Array(bytes.buffer)}}).catch(e=>{console.warn('NMT sieci pieszej:',e);return null})}
 async function buildCoverageGraph(features,grid=null,isCurrent=()=>true){
  const graph=await walkingGraphModel.build(features,elevationSampler(grid),{tick:async()=>{if(generationTiming)await generationYield();else await new Promise(r=>setTimeout(r,0))},isCurrent});
  // One multi-source shortest-path search gives distance to the closest stop for every node.
@@ -575,8 +575,7 @@ let connectedComponentsCache=null;
 async function connectedComponents(routes,withLinks=false){
  synchronizeStops(routes);const plans=routes.map(l=>{const path=lineStops(l).map(i=>l.path[i]);return {l:{path},stops:path.map((_,i)=>i)}}),features=await cachedNetworkFeatures(),signature=JSON.stringify(plans.map(p=>p.l.path));
  if(connectedComponentsCache?.features===features&&connectedComponentsCache.signature===signature){const {groups,links}=connectedComponentsCache;return withLinks?{groups,links}:groups}
- const walkingFeatures=features.filter(f=>f.properties?.tags?.highway).map(f=>({geometry:f.geometry,properties:{tags:{highway:f.properties.tags.highway,foot:f.properties.tags.foot,access:f.properties.tags.access}}}));
- const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=28');w.onerror=e=>{w.terminate();reject(Error(e.message))};w.onmessage=({data:d})=>{if(d.error){w.terminate();reject(Error(d.error))}else if(d.done){w.terminate();resolve(d.geometry)}};w.postMessage({plans,buildOnly:true,walkingFeatures})});
+ const geometry=await roadWorkerJob(plans,features);
  const parent=routes.map((_,i)=>i),root=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i]}return i},links=routes.map(()=>new Set());
  for(let i=0;i<geometry.length;i++)for(let j=0;j<geometry[i].length;j+=4){const k=geometry[i][j+1];if(geometry[i][j+3]<=5){parent[root(i)]=root(k);if(links){links[i].add(k);links[k].add(i)}}}
  const groups=new Map();for(let i=0;i<routes.length;i++){const k=root(i);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(i)}const sorted=[...groups.values()].sort((a,b)=>b.length-a.length);connectedComponentsCache={features,signature,groups:sorted,links};return withLinks?{groups:sorted,links}:sorted;
@@ -850,14 +849,64 @@ function showLineDiagnostics(line){simulationReports.showReportLine(line)}
 let cancelAssignment=null;
 const cancelAssignmentButton=document.createElement('button');cancelAssignmentButton.textContent='Przerwij przypisywanie podróży';cancelAssignmentButton.hidden=true;progressDock.append(cancelAssignmentButton);cancelAssignmentButton.onclick=()=>cancelAssignment?.();
 const assignmentProfile=document.createElement('details');const assignmentProfileTitle=document.createElement('summary');assignmentProfileTitle.textContent='Profiler ostatniej iteracji';assignmentProfile.append(assignmentProfileTitle);const assignmentProfileBody=document.createElement('div');assignmentProfile.append(assignmentProfileBody);progressDock.append(assignmentProfile);let assignmentGeometryCache=null,assignmentAccessCache=null;
+// A small handshake distinguishes script-loading problems from geometry transfer
+// or calculation failures. Send only exact stop vertices and transferable road buffers.
+const assignmentWorkerUrl='/simulation/assignment-worker.js?v=29';
+async function roadWorkerJob(plans,features,{access=null,tick=async()=>{},registerCancel=null}={}){
+ const label=access?'Worker dojść pieszych':'Worker przesiadek';
+ const stopPlans=plans.map(({l,stops})=>({l:{path:Object.fromEntries(stops.map(i=>[i,l.path[i]]))},stops}));
+ let cancelled=false,cancelCurrent=null;
+ const cancel=()=>{cancelled=true;cancelCurrent?.(Error('Przerwano obliczanie dojść pieszych'))};
+ registerCancel?.(cancel);
+ const run=()=>new Promise((resolve,reject)=>{
+  let w,settled=false,ready=false,timer,last='ładowanie skryptów workera';
+  const finish=(error,result)=>{if(settled)return;settled=true;clearTimeout(timer);w?.terminate();cancelCurrent=null;if(error)reject(error);else resolve(result)};
+  cancelCurrent=finish;if(cancelled){finish(Error('Przerwano obliczanie dojść pieszych'));return}
+  try{w=new Worker(assignmentWorkerUrl)}catch(e){finish(Error(label+': '+e.message+' · etap: '+last));return}
+  const fail=(message,interrupted=false)=>{const e=Error(label+': '+message+' · etap: '+last);e.workerInterrupted=interrupted;finish(e)};
+  w.onerror=e=>fail((e.message||'proces został przerwany (możliwy brak pamięci)')+(e.lineno?' · wiersz '+e.lineno:''),!e.message);
+  w.onmessageerror=()=>fail('Błąd przesłania danych');
+  w.onmessage=async({data:d})=>{
+   if(settled)return;
+   try{
+    if(d.ready){
+     if(ready)return;
+     if(d.version!==29){fail('Nieaktualna wersja skryptu; odśwież stronę');return}
+     ready=true;clearTimeout(timer);last='pakowanie współrzędnych dróg i przystanków';
+     await tick(last,0,1);if(settled||cancelled)return;
+     const walkingFeatures=walkingGraphModel.packRoadGeometry(features,!access),transfer=[walkingFeatures.coords.buffer,walkingFeatures.offsets.buffer];
+     let input=null;
+     if(access){let elevation=access.elevation;if(elevation?.values){const values=elevation.values.slice();elevation={...elevation,values};transfer.push(values.buffer)}input={points:access.points,curve:access.curve,walkPairs:access.walkPairs,directWalkLimit:access.directWalkLimit,maxBytes:access.maxBytes,elevation}}
+     last='przesyłanie '+(walkingFeatures.coords.byteLength/1048576).toFixed(1)+' MiB współrzędnych dróg';
+     w.postMessage({plans:stopPlans,access:input,buildAccess:!!access,buildOnly:!access,walkingFeatures},transfer);
+    }else if(d.error)fail(d.error);
+    else if(d.done)finish(null,access?d.access:d.geometry);
+    else if(d.progress){last=d.label;await tick(d.label,d.n,d.total)}
+   }catch(e){if(!settled)fail(e.message)}
+  };
+  timer=setTimeout(()=>fail('Brak odpowiedzi po uruchomieniu (sprawdź dostępność skryptów i pamięć przeglądarki)'),30000);
+  try{w.postMessage({probe:true})}catch(e){fail(e.message)}
+ });
+ try{
+  try{return await run()}catch(e){
+   if(cancelled||!e.workerInterrupted)throw e;
+   console.warn('Ponowienie workera po przerwaniu procesu',e);
+   await tick('Worker przerwany — ponawiam obliczenia bez zmiany modelu',0,1);
+   await new Promise(r=>setTimeout(r,250));if(cancelled)throw Error('Przerwano obliczanie dojść pieszych');
+   return await run();
+  }
+ }finally{cancelCurrent=null;registerCancel?.(null)}
+}
+
 async function assignInWorker(plans,flows,share,tick,access){
  // Send only routing inputs, never a previous iteration's loads or diagnostic data.
- const routingPlans=plans.map(({l,stops})=>({l:{name:l.name,path:l.path,interval:l.interval,oneWay:l.oneWay,circular:l.circular,directionSource:l.directionSource,directionVariants:l.directionVariants,municipality:l.municipality},stops}));
+ const routingPlans=plans.map(({l,stops})=>({l:{name:l.name,path:l.path,interval:l.interval,oneWay:l.oneWay,circular:l.circular,directionTimes:currentDirections(l)?.map(v=>v?.path?.length?{km:v.km,stopKm:v.stopKm}:null)||null,municipality:l.municipality},stops}));
  const groups=new Map();for(const f of flows){const k=key(f.a);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(f)}
  const workers=[];let cancelled=false;
  cancelAssignmentButton.hidden=false;
  try{
  const signature=JSON.stringify(plans.map(p=>[p.l.path,p.stops]));
+ if(assignmentGeometryCache?.signature!==signature)assignmentGeometryCache=null;
  const elevation=await loadWalkingElevation();access={...access,elevation};
  // Only actual OD pairs whose straight-line lower bound fits the walking horizon.
  const walkPairs=Array.from({length:access.points.length},()=>[]),pointIds=new Map(access.points.map(([k],i)=>[k,i])),walkMax=access.directWalkLimit*4.5/60;
@@ -866,12 +915,13 @@ async function assignInWorker(plans,flows,share,tick,access){
  const pointSignature=JSON.stringify(access.points),curveSignature=JSON.stringify(['walking-network-v1','walk-choice-v1',access.curve,elevation?.version,access.directWalkLimit,walkPairs]);
  if(!assignmentAccessCache||assignmentAccessCache.signature!==signature||assignmentAccessCache.pointSignature!==pointSignature||assignmentAccessCache.curveSignature!==curveSignature){
   assignmentAccessCache=null;
-  const packed=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=28');workers.push(w);cancelAssignment=()=>reject(Error('Przerwano obliczanie dostępności'));let last='wczytywanie danych i skryptów';w.onerror=e=>reject(Error('Worker dojść pieszych: '+(e.message||'proces został przerwany (możliwy brak pamięci lub błąd skryptu)')+' · etap: '+last+(e.lineno?' · wiersz '+e.lineno:'')));w.onmessageerror=()=>reject(Error('Błąd przesłania danych dojść pieszych · etap: '+last));w.onmessage=({data:d})=>{if(d.error)reject(Error('Dojścia piesze: '+d.error+' · etap: '+last));else if(d.done){w.terminate();console.info('Indeks dojść pieszych',d.access?.graphStats);resolve(d.access)}else if(d.progress){last=d.label;Promise.resolve(tick(d.label+' · 1 wątek'+(elevation?' · NMT':' · bez NMT'),d.n,d.total)).catch(reject)}};cachedNetworkFeatures().then(features=>w.postMessage({plans:routingPlans,access,buildAccess:true,walkingFeatures:features.filter(f=>f.properties?.tags?.highway).map(f=>({geometry:f.geometry,properties:{tags:{highway:f.properties.tags.highway,foot:f.properties.tags.foot,access:f.properties.tags.access}}}))})).catch(reject)});
+  const packed=await roadWorkerJob(routingPlans,await cachedNetworkFeatures(),{access,tick:(label,n,total)=>tick(label+' · 1 wątek'+(elevation?' · NMT':' · bez NMT'),n,total),registerCancel:fn=>cancelAssignment=fn});
+  console.info('Indeks dojść pieszych',packed?.graphStats);
   assignmentAccessCache={signature,pointSignature,curveSignature,packed};
  }
  const packed=assignmentAccessCache.packed;if(!packed)throw Error('Indeks rzeczywistych dojść przekracza limit pamięci; zmniejsz maksymalny zasięg dojścia.');
  if(!assignmentGeometryCache||assignmentGeometryCache.signature!==signature){
- const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=28');workers.push(w);cancelAssignment=()=>reject(Error('Przerwano budowę grafu'));w.onerror=e=>reject(Error(e.message||'Błąd grafu'));w.onmessage=({data:d})=>{if(d.error)reject(Error(d.error));else if(d.done){w.terminate();resolve(d.geometry)}else if(d.progress)Promise.resolve(tick(d.label,d.n,d.total)).catch(reject)};cachedNetworkFeatures().then(features=>w.postMessage({plans:routingPlans,buildOnly:true,walkingFeatures:features.filter(f=>f.properties?.tags?.highway).map(f=>({geometry:f.geometry,properties:{tags:{highway:f.properties.tags.highway,foot:f.properties.tags.foot,access:f.properties.tags.access}}}))})).catch(reject)});
+ const geometry=await roadWorkerJob(routingPlans,await cachedNetworkFeatures(),{tick,registerCancel:fn=>cancelAssignment=fn});
  assignmentGeometryCache={signature,geometry};
  }
  // Restore up to eight workers; reduce concurrency only if estimated private buffers exceed the budget.
@@ -885,7 +935,7 @@ async function assignInWorker(plans,flows,share,tick,access){
  cancelAssignment=()=>{cancelled=true;reject(Error('Przerwano przypisywanie podróży'))};
  const results=new Array(count);let finished=0,started=0;
  for(let i=0;i<count;i++){
- const w=new Worker('/simulation/assignment-worker.js?v=28');workers.push(w);
+ const w=new Worker(assignmentWorkerUrl);workers.push(w);
  w.onerror=e=>reject(Error(e.message||'Błąd workera'));
  w.onmessage=({data:d})=>{if(cancelled)return;if(d.error){reject(Error(d.error));return}
  if(d.done){w.terminate();results[i]=d;progress[i]={label:'Przypisywanie podróży',n:sizes[i],total:sizes[i]};if(++finished===count)resolve(results);return}
@@ -2370,7 +2420,7 @@ async function exportSingleLineSvg(line,relation){
  const nameAt=q=>{let best=null,d=Infinity;for(const f of places){const z=dist(q,f.p);if(z>(f.transit?.35:3))continue;const score=z+(f.transit?0:.35);if(score<d){best=f.name;d=score}}return best||q.map(x=>x.toFixed(4)).join(', ')};
  const ends=[line.stopNames?.[0]||nameAt(p[0]),line.stopNames?.[p.length-1]||nameAt(p.at(-1))];
  const plans=lines.map(l=>({l,stops:lineStops(l),cells:[]})),li=lines.indexOf(line),transfers=new Map();
- const geometry=await new Promise((resolve,reject)=>{const w=new Worker('/simulation/assignment-worker.js?v=28');w.onerror=e=>{w.terminate();reject(Error(e.message))};w.onmessage=({data:d})=>{if(d.error){w.terminate();reject(Error(d.error))}else if(d.done){w.terminate();resolve(d.geometry)}};w.postMessage({plans,buildOnly:true,walkingFeatures:features.filter(f=>f.properties?.tags?.highway)})});
+ const geometry=await roadWorkerJob(plans,features);
  const g=geometry[li]||[];for(let j=0;j<g.length;j+=4){const i=g[j],other=lines[g[j+1]];if(!other||other===line||g[j+3]>5)continue;const m=transfers.get(i)||new Map();m.set(other.name,Math.min(m.get(other.name)??Infinity,g[j+3]));transfers.set(i,m)}
  const rows=idx.map((i,n)=>({i,n:n+1,name:line.stopNames?.[i]||(i===0?ends[0]:i===p.length-1?ends[1]:nameAt(p[i])),links:[...(transfers.get(i)||new Map())].sort((a,b)=>String(a[0]).localeCompare(String(b[0]),'pl',{numeric:true}))}));
  const d=line.diag||lineDiagnostics.get(line),labels={work:'Praca',school:'Szkoła',kindergarten:'Przedszkole',shop:'Zakupy',clinic:'Przychodnia',hospital:'Szpital',office:'Urząd',rail:'Kolej – dojazdy',tourism:'Turystyka i kultura'},palette={work:'#2563eb',school:'#9333ea',kindergarten:'#a855f7',shop:'#059669',clinic:'#dc2626',hospital:'#be123c',office:'#64748b',rail:'#4338ca',tourism:'#b45309'};
